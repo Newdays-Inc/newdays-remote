@@ -1,0 +1,2 @@
+# Upstream .gitignore ignores *png; our branding icons must be tracked.
+!*.png
