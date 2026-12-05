@@ -284,16 +284,21 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install vcpkg dependencies (arm64-v8a)
+        id: vcpkg-deps
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
+          echo "VCPKG_COUNT_BEFORE=$(find "$HOME/.cache/vcpkg-archives" -type f | wc -l)" >> "$GITHUB_ENV"
           if ! ./flutter/build_android_deps.sh arm64-v8a; then
             find "$VCPKG_ROOT/" -name "*.log" -print0 | while IFS= read -r -d '' f; do echo "$f:"; cat "$f"; done
             exit 1
           fi
+          echo "VCPKG_COUNT_AFTER=$(find "$HOME/.cache/vcpkg-archives" -type f | wc -l)" >> "$GITHUB_ENV"
 
+      # Save only after a successful install and only when the archive set grew (no empty or duplicate entries).
+      # The key has the run id, so a restore is never an exact hit; growth is measured by file count instead.
       - name: Save vcpkg binary packages
-        if: always() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        if: ${{ !cancelled() && steps.vcpkg-deps.outcome == 'success' && env.VCPKG_COUNT_AFTER != env.VCPKG_COUNT_BEFORE && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/vcpkg-archives
@@ -360,12 +365,13 @@ jobs:
 
       # Gradle dependency caches only (no app outputs, so no baked values); saved by default-branch/tag runs after the build.
       - name: Restore Gradle cache
+        id: gradle-restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-build-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ github.run_id }}
+          key: gradle-build-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-build-${{ runner.os }}-
 
       - name: Generate launcher icons (placeholder)
@@ -402,6 +408,7 @@ jobs:
           } > flutter/android/key.properties
 
       - name: Build dev APK (arm64)
+        id: apk-build
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
         run: |
@@ -431,6 +438,7 @@ jobs:
         run: |
           set +x
           if [ -z "$ARTIFACT_PASSPHRASE" ]; then echo "::error::secret ARTIFACT_PASSPHRASE is not set"; exit 1; fi
+          if [ "${#ARTIFACT_PASSPHRASE}" -lt 32 ]; then echo "::error::secret ARTIFACT_PASSPHRASE is shorter than 32 characters"; exit 1; fi
           mkdir -p upload
           F="newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
           openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "out/$F" -out "upload/$F.enc" -pass env:ARTIFACT_PASSPHRASE
@@ -446,14 +454,15 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # Exact key (no run id): saved only when the restore was not an exact hit and the build step actually ran.
       - name: Save Gradle cache
-        if: always() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        if: ${{ !cancelled() && steps.apk-build.outcome != 'skipped' && steps.gradle-restore.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-build-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ github.run_id }}
+          key: gradle-build-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Remove signing material and plaintext APK
         if: always()

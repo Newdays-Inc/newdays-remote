@@ -32,7 +32,8 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   environment secrets override repository secrets with the same name. Referencing an environment that does not exist
   makes GitHub create it (without protection rules) on the first run. Owner click-path: repo Settings > Environments >
   New environment `dev-build` > Deployment branches and tags > Selected branches and tags > add branch `main` and tag
-  pattern `v*` > add the 8 secrets above under Environment secrets, then delete the repository-level copies.
+  pattern `v*` > add the 8 secrets above under Environment secrets, then delete the repository-level copies. Once the environment is restricted to `main` and `v*`, a `workflow_dispatch` from any other
+  branch is rejected. `ARTIFACT_PASSPHRASE` must be at least 32 characters.
 
 ## Running a build
 
