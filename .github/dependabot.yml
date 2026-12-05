@@ -1,0 +1,7 @@
+# NEWDAYS: keep SHA-pinned actions current. Only .github/workflows is scanned (upstream's are in workflows-upstream).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

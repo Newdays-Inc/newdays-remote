@@ -1,3 +1,5 @@
+> **Newdays build** (NEWDAYS:) This repository is a standalone copy of RustDesk 1.5.3 with changes for an unattended Android build. Based on RustDesk, AGPL-3.0; see [newdays/README.md](newdays/README.md) and [newdays/MODIFICATIONS.md](newdays/MODIFICATIONS.md). Not affiliated with or endorsed by the RustDesk project.
+
 <p align="center">
   <img src="res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
   <a href="#raw-steps-to-build">Build</a> •

@@ -1,0 +1,2 @@
+# Real server values must never be committed
+server.env
