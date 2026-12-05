@@ -4,7 +4,7 @@
 # Applies branding, the baked server config, the application id and the version to the checked-out tree.
 #  - Idempotent: every edit matches the upstream text OR our own already-patched text.
 #  - Fails loudly if an edit target is not found (an upstream change cannot silently skip a patch).
-#  - Server values come ONLY from the environment (CI: repository variables). All three must be non-empty.
+#  - Server values come ONLY from the environment (CI: secrets, masked in the public logs). All three must be non-empty.
 #  - The repo is public and its Actions logs are public: this script never prints the server values,
 #    never uses `set -x`, and never prints a diff of the patched files.
 #
@@ -18,7 +18,7 @@ cd "$ROOT"
 
 for v in NEWDAYS_RENDEZVOUS_HOST NEWDAYS_RELAY_HOST NEWDAYS_RS_PUB_KEY; do
   if [ -z "${!v:-}" ]; then
-    echo "ERROR: $v is empty or unset (set the repository variable / export it in the shell)." >&2
+    echo "ERROR: $v is empty or unset (CI: repository/environment secret; local: export it in the shell)." >&2
     exit 1
   fi
 done
@@ -39,24 +39,27 @@ def fail(msg):
     print("ERROR: " + msg, file=sys.stderr)
     sys.exit(1)
 
-def env(name):
+def env(name, allow_space=False):
     v = os.environ.get(name, "")
     if not v:
         fail(name + " is empty")
+    # isprintable() is False for newline, carriage return and tab.
+    if v != v.strip() or not v.isprintable() or (not allow_space and " " in v):
+        fail(name + " contains whitespace or a newline (value not echoed)")
     return v
 
 host_re = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$")
 for name in ("NEWDAYS_RENDEZVOUS_HOST", "NEWDAYS_RELAY_HOST"):
-    if not host_re.match(env(name)):
+    if not host_re.fullmatch(env(name)):
         fail(name + " is not a plain host[:port] (values are never echoed)")
-if not re.match(r"^[A-Za-z0-9+/]{20,}={0,2}$", env("NEWDAYS_RS_PUB_KEY")):
+if not re.fullmatch(r"[A-Za-z0-9+/]{20,}={0,2}", env("NEWDAYS_RS_PUB_KEY")):
     fail("NEWDAYS_RS_PUB_KEY is not a base64 key (values are never echoed)")
 
 rv, relay, key = env("NEWDAYS_RENDEZVOUS_HOST"), env("NEWDAYS_RELAY_HOST"), env("NEWDAYS_RS_PUB_KEY")
-app_name, app_id = env("APP_NAME"), env("APPLICATION_ID")
-if not re.match(r"^[A-Za-z0-9 ._-]{1,40}$", app_name):
+app_name, app_id = env("APP_NAME", allow_space=True), env("APPLICATION_ID")
+if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,40}", app_name):
     fail("APP_NAME must be 1-40 chars of [A-Za-z0-9 ._-]")
-if not re.match(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$", app_id):
+if not re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", app_id):
     fail("APPLICATION_ID is not a valid package id")
 
 def edit(path, pattern, repl, flags=0, expect=1):
@@ -89,8 +92,11 @@ edit("flutter/android/app/src/main/res/values/strings.xml",
      r'<string name="app_name">[^<]*</string>', '<string name="app_name">%s</string>' % app_name)
 
 # Version: versionCode = major*1_000_000 + minor*10_000 + patch*100 + VERSION_REV; versionName = <upstream>-nd.<rev>
-tag, rev = env("UPSTREAM_TAG"), int(env("VERSION_REV"))
-m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", tag)
+tag, rev_s = env("UPSTREAM_TAG"), env("VERSION_REV")
+m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", tag)
+if not re.fullmatch(r"\d{1,2}", rev_s):
+    fail("VERSION_REV must be an integer 0-99")
+rev = int(rev_s)
 if not m or not 0 <= rev <= 99:
     fail("UPSTREAM_TAG must be X.Y.Z and VERSION_REV 0-99")
 M, N, P = map(int, m.groups())
@@ -104,7 +110,7 @@ with open("flutter/pubspec.yaml", encoding="utf-8") as f:
 
 # Icons: config for flutter_launcher_icons (run by CI after this script); generated, not tracked.
 accent = env("ACCENT_COLOR")
-if not re.match(r"^#[0-9A-Fa-f]{6}$", accent):
+if not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent):
     fail("ACCENT_COLOR must be #RRGGBB")
 icon, fg = env("ICON_PATH"), env("ICON_FOREGROUND_PATH")
 for p in (icon, fg):

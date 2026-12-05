@@ -3,15 +3,15 @@
 #
 # Triggers: pull_request (unit job only: no variables, no secrets, no APK), workflow_dispatch and tags v* (full build).
 #
-# Required repository VARIABLES (Settings > Secrets and variables > Actions > Variables), never committed:
-#   NEWDAYS_RENDEZVOUS_HOST, NEWDAYS_RELAY_HOST, NEWDAYS_RS_PUB_KEY
-#   (Recommended: define the same three names as repository SECRETS instead: a secret takes precedence below
-#   and is masked from the first log line. Variables are plaintext and the first step's env header would show them
-#   in this public repo's logs.)
-# Required repository SECRETS (dev keystore, dev builds only):
+# Required repository (or `dev-build` environment) SECRETS. Secrets only, no variables: a variable is printed in
+# the step header before any mask can apply, and this repo's logs are public (spec Q9 amended 2026-12-05):
+#   NEWDAYS_RENDEZVOUS_HOST, NEWDAYS_RELAY_HOST, NEWDAYS_RS_PUB_KEY   (read by the apply-config step only)
 #   DEV_KEYSTORE_B64, DEV_KEYSTORE_PASSWORD, DEV_KEY_ALIAS, DEV_KEY_PASSWORD
+#   ARTIFACT_PASSPHRASE   (the downloadable APK is encrypted with it; see newdays/README.md)
 #
-# Action pins: full commit SHA + version comment; every JS action declares runs.using: node24 (checked 2026-12-05).
+# Action pins: full commit SHA + version comment. checkout, cache (and cache/restore, cache/save), upload-artifact,
+# download-artifact, rust-cache and setup-ndk declare runs.using: node24 (checked 2026-12-05);
+# subosito/flutter-action is a composite action.
 name: newdays-android
 
 on:
@@ -41,7 +41,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -62,7 +62,7 @@ jobs:
         run: newdays/apply-config.sh
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0 (composite action)
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
@@ -74,13 +74,17 @@ jobs:
           rustup default "$RUST_VERSION"
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 (node24)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: newdays-unit
           key: ${{ env.UPSTREAM_TAG }}
+          # Baked server values must never land in a cache: do not cache workspace crates (hbb_common compiles the
+          # baked constants), and only default-branch/tag runs may save.
+          cache-workspace-crates: false
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
 
       - name: Cache Gradle
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 (node24)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
@@ -116,13 +120,13 @@ jobs:
   bridge:
     name: flutter_rust_bridge generation
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -141,13 +145,15 @@ jobs:
           rustup default "$RUST_VERSION"
 
       - name: Cache cargo registry
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 (node24)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: newdays-bridge
+          cache-workspace-crates: false
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
 
       - name: Cache bridge tools
         id: cache-bridge-tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 (node24)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/bin/cargo-expand
@@ -155,7 +161,7 @@ jobs:
           key: bridge-tools-${{ env.CARGO_EXPAND_VERSION }}-${{ env.FLUTTER_RUST_BRIDGE_VERSION }}-rust${{ env.RUST_VERSION }}
 
       - name: Install Flutter ${{ env.BRIDGE_FLUTTER_VERSION }}
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0 (composite action)
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: ${{ env.BRIDGE_FLUTTER_VERSION }}
@@ -179,7 +185,7 @@ jobs:
           cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
 
       - name: Upload bridge files (intermediate)
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (node24)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: newdays-bridge-files
           retention-days: 1
@@ -197,26 +203,16 @@ jobs:
     name: arm64 dev APK
     if: github.event_name != 'pull_request'
     needs: [unit, bridge]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
+    # Secrets come from this environment when it exists (environment secrets override repository secrets).
+    # Referencing a not-yet-existing environment makes GitHub create it (no protection rules); see newdays/README.md.
+    environment: dev-build
     permissions:
       contents: read
-    env:
-      # Secret wins over variable (see header). The first step masks all three before anything else uses them.
-      NEWDAYS_RENDEZVOUS_HOST: ${{ secrets.NEWDAYS_RENDEZVOUS_HOST || vars.NEWDAYS_RENDEZVOUS_HOST }}
-      NEWDAYS_RELAY_HOST: ${{ secrets.NEWDAYS_RELAY_HOST || vars.NEWDAYS_RELAY_HOST }}
-      NEWDAYS_RS_PUB_KEY: ${{ secrets.NEWDAYS_RS_PUB_KEY || vars.NEWDAYS_RS_PUB_KEY }}
     steps:
-      # MUST stay the first step: the repo is public, variables are not masked by default.
-      - name: Mask server config
-        run: |
-          set +x
-          for v in NEWDAYS_RENDEZVOUS_HOST NEWDAYS_RELAY_HOST NEWDAYS_RS_PUB_KEY; do
-            if [ -n "${!v}" ]; then echo "::add-mask::${!v}"; fi
-          done
-
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -241,7 +237,7 @@ jobs:
             libxfixes-dev llvm-dev nasm ninja-build openjdk-17-jdk-headless pkg-config tree wget
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0 (composite action)
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
@@ -251,22 +247,28 @@ jobs:
         run: |
           cd "$(dirname "$(dirname "$(which flutter)")")"
           if [ "$ANDROID_FLUTTER_VERSION" = "3.24.5" ]; then
-            git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+            P="$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+            # The flutter-action cache may already hold the patched SDK: apply only if not applied yet.
+            if git apply --check -R "$P" 2>/dev/null; then echo "flutter patch already applied"; else git apply "$P"; fi
           fi
 
       - name: Install Android NDK ${{ env.NDK_VERSION }}
-        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0 (node24)
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         id: setup-ndk
         with:
           ndk-version: ${{ env.NDK_VERSION }}
           add-to-path: true
 
       # vcpkg without a third-party action: clone at upstream's commit, binary cache in actions/cache.
-      - name: Cache vcpkg binary packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 (node24)
+      # Restore/save split: the save runs right after the expensive step even when it fails, so a failed first run
+      # keeps the ffmpeg build. The key carries the run id so every run can save (entries are immutable); the
+      # prefix restore-key picks the newest. vcpkg archives are third-party packages: no baked values.
+      - name: Restore vcpkg binary packages
+        id: vcpkg-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/vcpkg-archives
-          key: vcpkg-${{ env.VCPKG_COMMIT_ID }}-arm64-android-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-${{ env.VCPKG_COMMIT_ID }}-arm64-android-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
           restore-keys: vcpkg-${{ env.VCPKG_COMMIT_ID }}-arm64-android-
 
       - name: Set up vcpkg
@@ -290,8 +292,15 @@ jobs:
             exit 1
           fi
 
+      - name: Save vcpkg binary packages
+        if: always() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/vcpkg-archives
+          key: vcpkg-${{ env.VCPKG_COMMIT_ID }}-arm64-android-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+
       - name: Restore bridge files
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (node24)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: newdays-bridge-files
           path: ./
@@ -302,14 +311,19 @@ jobs:
           rustup default "$RUST_VERSION"
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 (node24)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: newdays-android
           key: ${{ env.UPSTREAM_TAG }}-aarch64-linux-android
+          # Baked server values must never land in a cache: workspace crates (hbb_common holds the baked constants)
+          # are excluded; only default-branch/tag runs save. The post step runs after a failed build too
+          # (unverified whether the crate cache is then saved).
+          cache-workspace-crates: false
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
 
       - name: Cache cargo-ndk
         id: cache-cargo-ndk
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 (node24)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-ndk
           key: cargo-ndk-${{ env.CARGO_NDK_VERSION }}-rust${{ env.RUST_VERSION }}
@@ -319,8 +333,19 @@ jobs:
         run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
 
       # Prints only "server config applied (3 values set)" plus the non-secret version line. No diff, no set -x.
+      # The server secrets exist only in this step's environment.
       - name: Apply Newdays config
-        run: newdays/apply-config.sh
+        env:
+          NEWDAYS_RENDEZVOUS_HOST: ${{ secrets.NEWDAYS_RENDEZVOUS_HOST }}
+          NEWDAYS_RELAY_HOST: ${{ secrets.NEWDAYS_RELAY_HOST }}
+          NEWDAYS_RS_PUB_KEY: ${{ secrets.NEWDAYS_RS_PUB_KEY }}
+        run: |
+          set +x
+          for v in NEWDAYS_RENDEZVOUS_HOST NEWDAYS_RELAY_HOST NEWDAYS_RS_PUB_KEY; do
+            if [ -z "${!v}" ]; then echo "::error::secret $v is not set (wave 5.0)"; exit 1; fi
+            echo "::add-mask::${!v}"
+          done
+          newdays/apply-config.sh
 
       - name: Build librustdesk.so
         env:
@@ -333,13 +358,14 @@ jobs:
           cp "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" \
             flutter/android/app/src/main/jniLibs/arm64-v8a/
 
-      - name: Cache Gradle
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 (node24)
+      # Gradle dependency caches only (no app outputs, so no baked values); saved by default-branch/tag runs after the build.
+      - name: Restore Gradle cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-build-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-build-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ github.run_id }}
           restore-keys: gradle-build-${{ runner.os }}-
 
       - name: Generate launcher icons (placeholder)
@@ -361,6 +387,11 @@ jobs:
           for v in DEV_KEYSTORE_B64 DEV_KEYSTORE_PASSWORD DEV_KEY_ALIAS DEV_KEY_PASSWORD; do
             if [ -z "${!v}" ]; then echo "::error::secret $v is not set (wave 5.0)"; exit 1; fi
           done
+          for v in DEV_KEYSTORE_PASSWORD DEV_KEY_ALIAS DEV_KEY_PASSWORD; do
+            case "${!v}" in
+              *\\*|*$'\n'*) echo "::error::secret $v contains a backslash or newline (breaks key.properties)"; exit 1 ;;
+            esac
+          done
           umask 077
           printf '%s' "$DEV_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/dev.keystore"
           {
@@ -379,10 +410,10 @@ jobs:
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" flutter/android/gradle.properties
           cd flutter
           # --flavor dev/pos arrives with wave 5.2 (no flavors exist in the pinned tree yet).
-          flutter build apk --release --target-platform android-arm64 --split-per-abi \
+          flutter build apk --release --target-platform android-arm64 \
             --build-number "$NEWDAYS_VERSION_CODE" --build-name "$NEWDAYS_VERSION_NAME"
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+          cp build/app/outputs/flutter-apk/app-release.apk \
             "$GITHUB_WORKSPACE/out/newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
 
       - name: Verify APK (signature, package, versionCode)
@@ -391,18 +422,46 @@ jobs:
           APK="out/newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
           "$BT/apksigner" verify --print-certs "$APK" | grep -E 'Signer #1 certificate (DN|SHA-256)'
           "$BT/aapt2" dump badging "$APK" | grep -E "^package: name='ca\.newdays\.fleet\.remote' versionCode='${NEWDAYS_VERSION_CODE}'"
-          sha256sum "$APK"
 
-      - name: Upload dev APK
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (node24)
+      # Public repo: artifacts are downloadable by any signed-in user and the APK contains the server address.
+      # Only the encrypted file and the hash of the ENCRYPTED file are uploaded. Never the plaintext, never its hash.
+      - name: Encrypt APK
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: |
+          set +x
+          if [ -z "$ARTIFACT_PASSPHRASE" ]; then echo "::error::secret ARTIFACT_PASSPHRASE is not set"; exit 1; fi
+          mkdir -p upload
+          F="newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "out/$F" -out "upload/$F.enc" -pass env:ARTIFACT_PASSPHRASE
+          (cd upload && sha256sum "$F.enc" > SHA256SUMS)
+
+      - name: Upload encrypted dev APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: newdays-remote-DEV-build-${{ env.NEWDAYS_VERSION_NAME }}
-          path: out/*.apk
+          path: |
+            upload/*.apk.enc
+            upload/SHA256SUMS
           retention-days: 7
           if-no-files-found: error
 
-      - name: Remove signing material
+      - name: Save Gradle cache
+        if: always() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-build-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ github.run_id }}
+
+      - name: Remove signing material and plaintext APK
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/dev.keystore" flutter/android/key.properties
           rm -f flutter/android/app/*.jks flutter/android/app/*.keystore 2>/dev/null || true
+          rm -rf out
+
+      - name: Disk usage
+        if: always()
+        run: df -h /

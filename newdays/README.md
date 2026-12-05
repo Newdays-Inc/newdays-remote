@@ -14,16 +14,25 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   `.github/workflows/newdays-android.yml`.
 * Branding and server settings are applied at build time by `newdays/apply-config.sh`, so upstream merges do not
   conflict on them. The script fails if any edit target is missing or any server value is empty.
-* **Server settings are not in the source.** Define them as GitHub Actions repository variables (preferably as
-  secrets of the same name, which are masked in the public logs):
-  `NEWDAYS_RENDEZVOUS_HOST`, `NEWDAYS_RELAY_HOST`, `NEWDAYS_RS_PUB_KEY`.
+* **Server settings are not in the source.** They are GitHub Actions **secrets** (not variables: a variable is printed
+  in the step header before any mask can apply, and the logs are public): `NEWDAYS_RENDEZVOUS_HOST`,
+  `NEWDAYS_RELAY_HOST`, `NEWDAYS_RS_PUB_KEY`. Only the apply-config step receives them.
   `newdays/config/server.env.example` shows the shape with placeholders; for a local dry run copy it to
   `newdays/config/server.env` (git-ignored), `set -a; . newdays/config/server.env; set +a`, run
-  `newdays/apply-config.sh`, then `git checkout -- . && git -C libs/hbb_common checkout -- .`.
+  `newdays/apply-config.sh`, then revert the generated edits (`git checkout -- <the touched files>` and
+  `git -C libs/hbb_common checkout -- .`; stage your own work first).
 * Dev builds are signed in CI with the dev keystore from the secrets `DEV_KEYSTORE_B64`, `DEV_KEYSTORE_PASSWORD`,
   `DEV_KEY_ALIAS`, `DEV_KEY_PASSWORD`. Release signing keys never go to GitHub.
+* **Downloads are encrypted.** Artifacts of a public repo are downloadable by any signed-in GitHub user and the APK
+  contains the server address, so the workflow uploads only `*.apk.enc` (AES-256-CBC, PBKDF2) and a `SHA256SUMS` of
+  the encrypted file, using the secret `ARTIFACT_PASSPHRASE`. Release assets will follow the same rule.
 * Pull requests only run the `unit` job (tests and an `apply-config.sh` dry run with placeholder values); they use no
-  variables or secrets. The APK is built on `workflow_dispatch` and on tags `v*`.
+  secrets. The APK is built on `workflow_dispatch` and on tags `v*`.
+* **Environment `dev-build`** (job `environment: dev-build`). The job works with repository-level secrets too;
+  environment secrets override repository secrets with the same name. Referencing an environment that does not exist
+  makes GitHub create it (without protection rules) on the first run. Owner click-path: repo Settings > Environments >
+  New environment `dev-build` > Deployment branches and tags > Selected branches and tags > add branch `main` and tag
+  pattern `v*` > add the 8 secrets above under Environment secrets, then delete the repository-level copies.
 
 ## Running a build
 
@@ -31,6 +40,9 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
 gh workflow run newdays-android.yml
 gh run watch
 gh run download <run-id> -n newdays-remote-DEV-build-<versionName>   # kept 7 days
+sha256sum -c SHA256SUMS
+# Git Bash; the passphrase lives in a file outside the repo:
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in X.apk.enc -out X.apk -pass file:/f/dev/keys/newdays-remote-artifact.pass
 ```
 
 Version: `versionCode = major*1_000_000 + minor*10_000 + patch*100 + VERSION_REV`, `versionName = <upstream>-nd.<rev>`.
