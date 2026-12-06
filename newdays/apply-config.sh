@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # NEWDAYS: build-time configuration of the RustDesk tree (spec PHASE5 s3/s4.1).
 #
-# Applies branding, the baked server config, the application id and the version to the checked-out tree.
+# Applies branding, the baked (and locked) server config, the application id and the version to the checked-out tree.
 #  - Idempotent: every edit matches the upstream text OR our own already-patched text.
 #  - Fails loudly if an edit target is not found (an upstream change cannot silently skip a patch).
 #  - Server values come ONLY from the environment (CI: secrets, masked in the public logs). All three must be non-empty.
@@ -80,8 +80,61 @@ edit(CFG, r'pub const RENDEZVOUS_SERVERS: &\[&str\] = [^\n]*',
 edit(CFG, r'pub const RS_PUB_KEY: &str = [^\n]*',
      'pub const RS_PUB_KEY: &str = "%s"; // NEWDAYS: baked key' % key)
 # Relay: OVERWRITE_SETTINGS cannot be changed from the device. Wave 5.2 adds the forced security options here.
+#
+# Server lock (every build; this is the server-lock part of the wave 5.2 forced options). Config::get_option and
+# Config::get_options read OVERWRITE_SETTINGS before the stored options, and is_option_can_save() refuses (and
+# deletes) a stored copy of any key in it, so the settings dialog, an imported/scanned config, a server strategy
+# or a remote session cannot replace these values. The consts above stay as the built-in defaults.
+#  - custom-rendezvous-server: a stored value would win over RENDEZVOUS_SERVERS (Config::get_rendezvous_server).
+#  - relay-server: as before.
+#  - key: a stored value would win over RS_PUB_KEY (common.rs get_key).
+#  - api-server "": the API URL is then derived from the locked rendezvous host, never admin.rustdesk.com.
+#  - allow-remote-config-modification "N": also its default; locked so it cannot be switched on.
+# Key names: libs/base/src/config/keys.rs (OPTION_CUSTOM_RENDEZVOUS_SERVER, OPTION_API_SERVER, OPTION_KEY,
+# OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION) and hbb_common keys::OPTION_RELAY_SERVER. Values were validated above
+# (host[:port] / base64), so they cannot break out of the Rust string literals.
+def rs_map(pairs):
+    return "RwLock::new(HashMap::from([%s]))" % ", ".join(
+        '("%s".to_owned(), "%s".to_owned())' % kv for kv in pairs)
+
+LOCKED = [
+    ("custom-rendezvous-server", rv),
+    ("relay-server", relay),
+    ("key", key),
+    ("api-server", ""),
+    ("allow-remote-config-modification", "N"),
+]
 edit(CFG, r'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
-     'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = RwLock::new(HashMap::from([("relay-server".to_owned(), "%s".to_owned())])); // NEWDAYS: baked relay' % relay)
+     'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(LOCKED))
+# Built-in options (only otherwise set by a custom.txt signed with RustDesk's key, so not changeable on the device):
+#  - hide-server-settings "Y": hides the "ID/Relay Server" tile (flutter/lib/mobile/pages/settings_page.dart).
+#  - allow-deep-link-server-settings "N": rustdesk://config/... is refused (flutter/lib/common.dart
+#    urlLinkToCmdArgs); "N" is also the behaviour when unset, made explicit here.
+BUILTIN = [
+    ("hide-server-settings", "Y"),
+    ("allow-deep-link-server-settings", "N"),
+]
+edit(CFG, r'pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
+     'pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(BUILTIN))
+# The QR scanner in the settings app bar opens the server dialog (with its clipboard import) for a "config=" code;
+# hide it whenever the server settings are hidden. Nothing else on mobile reaches that dialog.
+edit("flutter/lib/mobile/pages/settings_page.dart",
+     r'final appBarActions = bind\.isDisableSettings\(\)[^\n]*\[ScanButton\(\)\];[^\n]*',
+     "final appBarActions = bind.isDisableSettings() || bind.mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]; // NEWDAYS: server lock")
+
+# Self-check: re-read the patched files and confirm every lock is present (never prints the values).
+with open(CFG, encoding="utf-8") as f:
+    cfg_text = f.read()
+for name, pairs in (("OVERWRITE_SETTINGS", LOCKED), ("BUILTIN_SETTINGS", BUILTIN)):
+    line = re.search(r'pub static ref %s: RwLock<HashMap<String, String>> = [^\n]*' % name, cfg_text)
+    if not line:
+        fail(CFG + ": " + name + " initializer missing after edit")
+    for k, v in pairs:
+        if ('("%s".to_owned(), "%s".to_owned())' % (k, v)) not in line.group(0):
+            fail(CFG + ": " + name + " does not lock '" + k + "' (value not echoed)")
+with open("flutter/lib/mobile/pages/settings_page.dart", encoding="utf-8") as f:
+    if "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" not in f.read():
+        fail("settings_page.dart: QR scanner is not hidden")
 
 edit("flutter/android/app/build.gradle", r'applicationId "[^"]*"', 'applicationId "%s"' % app_id)
 
@@ -126,5 +179,6 @@ if gh:
         f.write("NEWDAYS_VERSION_CODE=%d\nNEWDAYS_VERSION_NAME=%s\n" % (code, name))
 print("version: code=%d name=%s" % (code, name))
 print("branding applied: app name, application id, placeholder icons")
-print("server config applied (3 values set)")
+print("server config applied (3 values set, locked: %s; built-in: %s)"
+      % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in BUILTIN)))
 PY

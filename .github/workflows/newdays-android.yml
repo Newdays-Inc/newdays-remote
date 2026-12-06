@@ -57,9 +57,35 @@ jobs:
       - name: apply-config dry run (placeholder values)
         env:
           NEWDAYS_RENDEZVOUS_HOST: rd.example.com
-          NEWDAYS_RELAY_HOST: rd.example.com
+          NEWDAYS_RELAY_HOST: relay.example.com
           NEWDAYS_RS_PUB_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
         run: newdays/apply-config.sh
+
+      # The server lock must be in the patched tree (placeholder values only, so printing them would be harmless,
+      # but the checks stay quiet anyway). apply-config.sh also self-checks in every real build.
+      - name: Server lock is applied (dry-run tree)
+        run: |
+          cfg=libs/hbb_common/src/config.rs
+          ovr="$(grep -E '^\s*pub static ref OVERWRITE_SETTINGS: ' "$cfg")"
+          bin="$(grep -E '^\s*pub static ref BUILTIN_SETTINGS: ' "$cfg")"
+          fail=0
+          for kv in '"custom-rendezvous-server".to_owned(), "rd.example.com".to_owned()' \
+                    '"relay-server".to_owned(), "relay.example.com".to_owned()' \
+                    '"key".to_owned(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned()' \
+                    '"api-server".to_owned(), "".to_owned()' \
+                    '"allow-remote-config-modification".to_owned(), "N".to_owned()'; do
+            grep -qF "($kv)" <<<"$ovr" || { echo "::error::OVERWRITE_SETTINGS does not lock ${kv%%.to_owned*}"; fail=1; }
+          done
+          for kv in '"hide-server-settings".to_owned(), "Y".to_owned()' \
+                    '"allow-deep-link-server-settings".to_owned(), "N".to_owned()'; do
+            grep -qF "($kv)" <<<"$bin" || { echo "::error::BUILTIN_SETTINGS does not set ${kv%%.to_owned*}"; fail=1; }
+          done
+          grep -qF 'pub const RENDEZVOUS_SERVERS: &[&str] = &["rd.example.com"];' "$cfg" || { echo "::error::RENDEZVOUS_SERVERS not baked"; fail=1; }
+          grep -qF 'pub const RS_PUB_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";' "$cfg" || { echo "::error::RS_PUB_KEY not baked"; fail=1; }
+          grep -qF "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" \
+            flutter/lib/mobile/pages/settings_page.dart || { echo "::error::QR scanner (server import) not hidden"; fail=1; }
+          if grep -qF 'rustdesk.com' <<<"$ovr$bin"; then echo "::error::rustdesk.com in the locked settings"; fail=1; fi
+          exit "$fail"
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0

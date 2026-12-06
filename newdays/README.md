@@ -14,6 +14,11 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   `.github/workflows/newdays-android.yml`.
 * Branding and server settings are applied at build time by `newdays/apply-config.sh`, so upstream merges do not
   conflict on them. The script fails if any edit target is missing or any server value is empty.
+* **The server is locked in every build** (no runtime toggle): ID/rendezvous server, relay and key are baked as the
+  built-in defaults and also put in `OVERWRITE_SETTINGS`, which the client reads before any stored option and refuses
+  to store; `api-server` is locked empty (derived from the locked host) and `allow-remote-config-modification` to `N`.
+  The "ID/Relay Server" settings entry, the QR-scan import and `rustdesk://config/` deep links are disabled via
+  `BUILTIN_SETTINGS`. Changing the server means a new build. The unit job checks the lock in the dry-run tree.
 * **Server settings are not in the source.** They are GitHub Actions **secrets** (not variables: a variable is printed
   in the step header before any mask can apply, and the logs are public): `NEWDAYS_RENDEZVOUS_HOST`,
   `NEWDAYS_RELAY_HOST`, `NEWDAYS_RS_PUB_KEY`. Only the apply-config step receives them.
