@@ -425,10 +425,22 @@ jobs:
 
       - name: Verify APK (signature, package, versionCode)
         run: |
+          set -o pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           APK="out/newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
-          "$BT/apksigner" verify --print-certs "$APK" | grep -E 'Signer #1 certificate (DN|SHA-256)'
-          "$BT/aapt2" dump badging "$APK" | grep -E "^package: name='ca\.newdays\.fleet\.remote' versionCode='${NEWDAYS_VERSION_CODE}'"
+          echo "build-tools: $BT"; java -version 2>&1 | head -n 1; ls -l "$APK"
+          # Capture full output (incl. stderr) so a failure is diagnosable; apksigner reports
+          # "DOES NOT VERIFY" on stdout, which a bare pipe into grep would swallow.
+          if ! sig="$("$BT/apksigner" verify --print-certs "$APK" 2>&1)"; then
+            echo "$sig" | head -n 40; echo "::error::apksigner verify failed"; exit 1
+          fi
+          if ! grep -E 'Signer #1 certificate (DN|SHA-256)' <<<"$sig"; then
+            echo "$sig" | head -n 40; echo "::error::no Signer #1 certificate in apksigner output"; exit 1
+          fi
+          badging="$("$BT/aapt2" dump badging "$APK" 2>&1)" || { echo "$badging" | head -n 20; echo "::error::aapt2 failed"; exit 1; }
+          if ! grep -E "^package: name='ca\.newdays\.fleet\.remote' versionCode='${NEWDAYS_VERSION_CODE}'" <<<"$badging"; then
+            grep -E "^package:" <<<"$badging"; echo "::error::unexpected package name or versionCode"; exit 1
+          fi
 
       # Public repo: artifacts are downloadable by any signed-in user and the APK contains the server address.
       # Only the encrypted file and the hash of the ENCRYPTED file are uploaded. Never the plaintext, never its hash.
