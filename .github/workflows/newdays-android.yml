@@ -71,7 +71,7 @@ jobs:
           fail=0
           err() { echo "::error::$1"; fail=1; }
           # Each locked map: declared exactly once, and that line is ours.
-          for map in OVERWRITE_SETTINGS BUILTIN_SETTINGS OVERWRITE_LOCAL_SETTINGS; do
+          for map in OVERWRITE_SETTINGS BUILTIN_SETTINGS OVERWRITE_LOCAL_SETTINGS HARD_SETTINGS; do
             n="$(grep -cE "^\s*pub static ref $map: " "$cfg" || true)"
             [ "$n" = 1 ] || err "$map declared $n times (expected 1)"
             grep -E "^\s*pub static ref $map: " "$cfg" | grep -qF '// NEWDAYS' || err "$map is not our initializer"
@@ -79,6 +79,7 @@ jobs:
           ovr="$(grep -E '^\s*pub static ref OVERWRITE_SETTINGS: ' "$cfg")"
           bin="$(grep -E '^\s*pub static ref BUILTIN_SETTINGS: ' "$cfg")"
           loc="$(grep -E '^\s*pub static ref OVERWRITE_LOCAL_SETTINGS: ' "$cfg")"
+          hrd="$(grep -E '^\s*pub static ref HARD_SETTINGS: ' "$cfg")"
           for kv in '"custom-rendezvous-server".to_owned(), "rd.example.com".to_owned()' \
                     '"relay-server".to_owned(), "relay.example.com".to_owned()' \
                     '"key".to_owned(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned()' \
@@ -86,13 +87,19 @@ jobs:
                     '"allow-remote-config-modification".to_owned(), "N".to_owned()'; do
             grep -qF "($kv)" <<<"$ovr" || err "OVERWRITE_SETTINGS does not lock ${kv%%.to_owned*}"
           done
+          # proxy-url must never be in OVERWRITE_SETTINGS: its mere presence (even "") forces every connection
+          # through a proxy (Config::get_network_type).
+          ! grep -qF '"proxy-url"' <<<"$ovr" || err "OVERWRITE_SETTINGS must not contain proxy-url"
           for kv in '"hide-server-settings".to_owned(), "Y".to_owned()' \
                     '"allow-deep-link-server-settings".to_owned(), "N".to_owned()' \
-                    '"register-device".to_owned(), "N".to_owned()'; do
+                    '"register-device".to_owned(), "N".to_owned()' \
+                    '"hide-proxy-settings".to_owned(), "Y".to_owned()'; do
             grep -qF "($kv)" <<<"$bin" || err "BUILTIN_SETTINGS does not set ${kv%%.to_owned*}"
           done
           grep -qF '("enable-check-update".to_owned(), "N".to_owned())' <<<"$loc" \
             || err "OVERWRITE_LOCAL_SETTINGS does not lock enable-check-update"
+          grep -qF '("disable-account".to_owned(), "Y".to_owned())' <<<"$hrd" \
+            || err "HARD_SETTINGS does not set disable-account (login entries shown)"
           grep -qF 'pub const RENDEZVOUS_SERVERS: &[&str] = &["rd.example.com"];' "$cfg" || err "RENDEZVOUS_SERVERS not baked"
           grep -qF 'pub const RS_PUB_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";' "$cfg" || err "RS_PUB_KEY not baked"
           grep -qF "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" "$sp" \
@@ -101,6 +108,9 @@ jobs:
             || err "Deploy tile not hidden"
           grep -qF "id = id.split('@').next().unwrap_or_default().to_owned();" src/client.rs \
             || err "id@server not blocked in src/client.rs"
+          n="$(grep -cF 'let socks = config::Socks5Server::default();' src/ui_interface.rs || true)"
+          [ "$n" = 1 ] || err "set_socks not neutralised in src/ui_interface.rs ($n matches, expected 1)"
+          grep -qF '// NEWDAYS: proxy lock.' src/ui_interface.rs || err "set_socks patch marker missing"
           exit "$fail"
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}

@@ -121,13 +121,29 @@ edit(CFG, r'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> =
 #  - register-device "N": API off. Config::no_register_device() makes common.rs get_api_server() return "", so
 #    heartbeat/sysinfo/strategy sync, login and deploy never run (ui_interface.rs deploy_device fails closed).
 #    The rendezvous registration (RegisterPk) still happens; the flag is only sent along in it.
+#  - hide-proxy-settings "Y": hides the "Socks5/Http(s) Proxy" tile (settings_page.dart _hideProxy), the only mobile
+#    entry to changeSocks5Proxy. proxy-url is deliberately NOT put in OVERWRITE_SETTINGS: Config::get_network_type()
+#    returns ProxySocks whenever that map has the key at all, even "", which would route every connection through a
+#    non-existent proxy. set_socks below is neutralised instead.
 BUILTIN = [
     ("hide-server-settings", "Y"),
     ("allow-deep-link-server-settings", "N"),
     ("register-device", "N"),
+    ("hide-proxy-settings", "Y"),
 ]
 edit(CFG, r'pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
      'pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(BUILTIN))
+# Hard options: disable-account "Y" makes config::is_disable_account() true (bind.isDisableAccount() in Flutter), which
+# hides every mobile login entry: the Account section (Login/Logout) and the note-at-end-of-connection switch in
+# settings_page.dart, the session toolbar "Note" item (toolbar.dart), the Address book / Accessible devices tabs
+# (peer_tab_model.dart, the only place their Login buttons live), and skips the account refresh (user_model.dart).
+# Login cannot work anyway without the API (register-device=N). HARD_SETTINGS is otherwise only filled from a
+# custom.txt signed with RustDesk's key (common.rs inserts keys, never clears), so it cannot be undone on the device.
+HARD = [
+    ("disable-account", "Y"),
+]
+edit(CFG, r'pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
+     'pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(HARD))
 # Local options: enable-check-update "N" stops the start-up update check, which POSTs a device fingerprint to
 # api.rustdesk.com (common.rs check_software_update reads LocalConfig::get_option -> OVERWRITE_LOCAL_SETTINGS first).
 LOCAL_LOCKED = [
@@ -154,12 +170,26 @@ ID_STRIP = ("        let mut id = id;\n"
             "        id = id.split('@').next().unwrap_or_default().to_owned();\n"
             "        if id.contains(\"@\") {")
 edit(CLIENT, r'        let mut id = id;\r?\n(?:        // NEWDAYS[^\r\n]*\r?\n        id = [^\r\n]*\r?\n)?        if id\.contains\("@"\) \{', ID_STRIP)
+# Proxy: ui_interface.rs set_socks (Flutter main_set_socks, the proxy dialog's save) builds the Socks5Server from its
+# arguments; make it always build the empty one, so on Android it stores "no proxy" (Config::set_socks(None)) whatever
+# a dialog reached some other way passes, and clears any stored proxy. The other writers of Config2::socks are the
+# IPC handler and ipc::set_socks/get_socks, which only a desktop UI process talks to (ui_interface calls ipc::set_socks
+# only off Android/iOS); Android has no such client. The arguments are consumed so rustc reports no unused variables.
+UI = "src/ui_interface.rs"
+SOCKS_OFF = ("pub fn set_socks(proxy: String, username: String, password: String) {\n"
+             "    // NEWDAYS: proxy lock. Ignore the arguments: never store a proxy (an empty one means \"none\").\n"
+             "    let _ = (proxy, username, password);\n"
+             "    let socks = config::Socks5Server::default();\n")
+edit(UI, r'pub fn set_socks\(proxy: String, username: String, password: String\) \{\r?\n'
+         r'(?:    let socks = config::Socks5Server \{\r?\n        proxy,\r?\n        username,\r?\n        password,\r?\n    \};\r?\n'
+         r'|    // NEWDAYS[^\r\n]*\r?\n    let _ = [^\r\n]*\r?\n    let socks = config::Socks5Server::default\(\);\r?\n)',
+     SOCKS_OFF)
 
 # Self-check: re-read the patched files and confirm every lock is present (never prints the values).
 with open(CFG, encoding="utf-8") as f:
     cfg_text = f.read()
 for name, pairs in (("OVERWRITE_SETTINGS", LOCKED), ("BUILTIN_SETTINGS", BUILTIN),
-                    ("OVERWRITE_LOCAL_SETTINGS", LOCAL_LOCKED)):
+                    ("OVERWRITE_LOCAL_SETTINGS", LOCAL_LOCKED), ("HARD_SETTINGS", HARD)):
     lines = re.findall(r'pub static ref %s: [^\n]*' % name, cfg_text)
     if len(lines) != 1 or "// NEWDAYS" not in lines[0]:
         fail(CFG + ": " + name + " must be declared once, with our initializer")
@@ -178,6 +208,9 @@ if sp.count(DEPLOY_IF) != 1:
 with open(CLIENT, encoding="utf-8") as f:
     if f.read().count(ID_STRIP) != 1:
         fail(CLIENT + ": id@server is not blocked")
+with open(UI, encoding="utf-8") as f:
+    if f.read().count(SOCKS_OFF) != 1:
+        fail(UI + ": set_socks still stores a proxy")
 
 edit("flutter/android/app/build.gradle", r'applicationId "[^"]*"', 'applicationId "%s"' % app_id)
 
@@ -222,6 +255,8 @@ if gh:
         f.write("NEWDAYS_VERSION_CODE=%d\nNEWDAYS_VERSION_NAME=%s\n" % (code, name))
 print("version: code=%d name=%s" % (code, name))
 print("branding applied: app name, application id, placeholder icons")
-print("server config applied (3 values set, locked: %s; local: %s; built-in: %s; id@server blocked)"
-      % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN)))
+print("server config applied (3 values set, locked: %s; local: %s; built-in: %s; hard: %s; id@server blocked; "
+      "proxy setter off)"
+      % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
+         ", ".join(k for k, _ in HARD)))
 PY

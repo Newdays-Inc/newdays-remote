@@ -20,13 +20,17 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   `allow-remote-config-modification` to `N`. The "ID/Relay Server" settings entry, the QR-scan import and
   `rustdesk://config/` deep links are disabled via `BUILTIN_SETTINGS`. A peer ID like `ID@host?key=K` or `ID@public`
   is reduced to `ID` on our server (`src/client.rs`). Changing the server means a new build.
+* **No login, no proxy.** `disable-account=Y` in `HARD_SETTINGS` hides every account/login entry (Settings >
+  Account, the end-of-connection note switch, the session "Note" item, the Address book and Accessible devices tabs).
+  `hide-proxy-settings=Y` in `BUILTIN_SETTINGS` hides "Socks5/Http(s) Proxy", and `set_socks` in `src/ui_interface.rs`
+  always stores "no proxy", whatever it is passed. `proxy-url` is deliberately not locked: its presence in
+  `OVERWRITE_SETTINGS`, even empty, would force every connection through a proxy. "Use WebSocket" stays.
 * **No API, no update check.** `register-device=N` turns the API off (no heartbeat, sysinfo, strategy sync, login
   or deploy; the Deploy tile is hidden). `enable-check-update=N` stops the start-up check to `api.rustdesk.com`. The
   device still registers with the rendezvous server and gets an ID. The unit job checks all of this in the dry-run
   tree; `apply-config.sh` self-checks in every build.
 * **Known residual gaps** (none lets the app change the server): the "Check for software update on startup" toggle
-  is still shown but has no effect; the account/login entry is still shown but cannot work without the API; an
-  `ID@otherhost` entry silently connects to `ID` on our server (the peer's password is still required). Links the user
+  is still shown but has no effect; an `ID@otherhost` entry silently connects to `ID` on our server (the peer's password is still required). Links the user
   taps ("powered by", About, privacy policy, the update banner's download link) still open `rustdesk.com` in a browser.
   A direct IP or `host:port` peer entry connects peer-to-peer without any rendezvous server (no other server or key is
   involved). NAT probing and WebRTC ICE contact public STUN servers (Cloudflare, Google and others,
