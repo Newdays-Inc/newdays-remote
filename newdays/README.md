@@ -28,6 +28,9 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   is still shown but has no effect; the account/login entry is still shown but cannot work without the API; an
   `ID@otherhost` entry silently connects to `ID` on our server (the peer's password is still required). Links the user
   taps ("powered by", About, privacy policy, the update banner's download link) still open `rustdesk.com` in a browser.
+  A direct IP or `host:port` peer entry connects peer-to-peer without any rendezvous server (no other server or key is
+  involved). NAT probing and WebRTC ICE contact public STUN servers (Cloudflare, Google and others,
+  `libs/hbb_common/src/webrtc.rs`): automatic traffic, but not to `rustdesk.com` and carrying no settings.
 * **Server settings are not in the source.** They are GitHub Actions **secrets** (not variables: a variable is printed
   in the step header before any mask can apply, and the logs are public): `NEWDAYS_RENDEZVOUS_HOST`,
   `NEWDAYS_RELAY_HOST`, `NEWDAYS_RS_PUB_KEY`. Only the apply-config step receives them.
