@@ -434,8 +434,13 @@ jobs:
           if ! sig="$("$BT/apksigner" verify --print-certs "$APK" 2>&1)"; then
             echo "$sig" | head -n 40; echo "::error::apksigner verify failed"; exit 1
           fi
-          if ! grep -E 'Signer #1 certificate (DN|SHA-256)' <<<"$sig"; then
-            echo "$sig" | head -n 40; echo "::error::no Signer #1 certificate in apksigner output"; exit 1
+          # apksigner labels signers "Signer #1" (v1/v3 present) or "V2 Signer" (v2-only, build-tools 37).
+          grep -E '(Signer #1|V[0-9]+(\.[0-9]+)? Signer):? certificate (DN|SHA-256)' <<<"$sig" || true
+          # Pin the dev certificate (a public fingerprint, not a secret): wrong key = fail.
+          DEV_CERT_SHA256=9ac6db0fdb3bcb783d55d2b46406373ea95ad6d16928ba7c5f1af669963fa2fc
+          certs="$(grep -oE 'certificate SHA-256 digest: [0-9a-f]{64}' <<<"$sig" | awk '{print $NF}' | sort -u)"
+          if [ "$certs" != "$DEV_CERT_SHA256" ]; then
+            echo "$sig" | grep -v '^WARNING' | head -n 20; echo "::error::APK is not signed by exactly the pinned dev certificate"; exit 1
           fi
           badging="$("$BT/aapt2" dump badging "$APK" 2>&1)" || { echo "$badging" | head -n 20; echo "::error::aapt2 failed"; exit 1; }
           if ! grep -E "^package: name='ca\.newdays\.fleet\.remote' versionCode='${NEWDAYS_VERSION_CODE}'" <<<"$badging"; then
