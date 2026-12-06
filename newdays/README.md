@@ -15,10 +15,19 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
 * Branding and server settings are applied at build time by `newdays/apply-config.sh`, so upstream merges do not
   conflict on them. The script fails if any edit target is missing or any server value is empty.
 * **The server is locked in every build** (no runtime toggle): ID/rendezvous server, relay and key are baked as the
-  built-in defaults and also put in `OVERWRITE_SETTINGS`, which the client reads before any stored option and refuses
-  to store; `api-server` is locked empty (derived from the locked host) and `allow-remote-config-modification` to `N`.
-  The "ID/Relay Server" settings entry, the QR-scan import and `rustdesk://config/` deep links are disabled via
-  `BUILTIN_SETTINGS`. Changing the server means a new build. The unit job checks the lock in the dry-run tree.
+  built-in defaults and also put in `OVERWRITE_SETTINGS`. The lock comes from read precedence (the client reads that
+  map before any stored option), and saving those keys is refused. `api-server` is locked empty and
+  `allow-remote-config-modification` to `N`. The "ID/Relay Server" settings entry, the QR-scan import and
+  `rustdesk://config/` deep links are disabled via `BUILTIN_SETTINGS`. A peer ID like `ID@host?key=K` or `ID@public`
+  is reduced to `ID` on our server (`src/client.rs`). Changing the server means a new build.
+* **No API, no update check.** `register-device=N` turns the API off (no heartbeat, sysinfo, strategy sync, login
+  or deploy; the Deploy tile is hidden). `enable-check-update=N` stops the start-up check to `api.rustdesk.com`. The
+  device still registers with the rendezvous server and gets an ID. The unit job checks all of this in the dry-run
+  tree; `apply-config.sh` self-checks in every build.
+* **Known residual gaps** (none lets the app change the server): the "Check for software update on startup" toggle
+  is still shown but has no effect; the account/login entry is still shown but cannot work without the API; an
+  `ID@otherhost` entry silently connects to `ID` on our server (the peer's password is still required). Links the user
+  taps ("powered by", About, privacy policy, the update banner's download link) still open `rustdesk.com` in a browser.
 * **Server settings are not in the source.** They are GitHub Actions **secrets** (not variables: a variable is printed
   in the step header before any mask can apply, and the logs are public): `NEWDAYS_RENDEZVOUS_HOST`,
   `NEWDAYS_RELAY_HOST`, `NEWDAYS_RS_PUB_KEY`. Only the apply-config step receives them.

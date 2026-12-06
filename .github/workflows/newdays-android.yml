@@ -57,6 +57,7 @@ jobs:
       - name: apply-config dry run (placeholder values)
         env:
           NEWDAYS_RENDEZVOUS_HOST: rd.example.com
+          # Relay differs from the rendezvous host so the check below catches swapped values.
           NEWDAYS_RELAY_HOST: relay.example.com
           NEWDAYS_RS_PUB_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
         run: newdays/apply-config.sh
@@ -66,25 +67,40 @@ jobs:
       - name: Server lock is applied (dry-run tree)
         run: |
           cfg=libs/hbb_common/src/config.rs
+          sp=flutter/lib/mobile/pages/settings_page.dart
+          fail=0
+          err() { echo "::error::$1"; fail=1; }
+          # Each locked map: declared exactly once, and that line is ours.
+          for map in OVERWRITE_SETTINGS BUILTIN_SETTINGS OVERWRITE_LOCAL_SETTINGS; do
+            n="$(grep -cE "^\s*pub static ref $map: " "$cfg" || true)"
+            [ "$n" = 1 ] || err "$map declared $n times (expected 1)"
+            grep -E "^\s*pub static ref $map: " "$cfg" | grep -qF '// NEWDAYS' || err "$map is not our initializer"
+          done
           ovr="$(grep -E '^\s*pub static ref OVERWRITE_SETTINGS: ' "$cfg")"
           bin="$(grep -E '^\s*pub static ref BUILTIN_SETTINGS: ' "$cfg")"
-          fail=0
+          loc="$(grep -E '^\s*pub static ref OVERWRITE_LOCAL_SETTINGS: ' "$cfg")"
           for kv in '"custom-rendezvous-server".to_owned(), "rd.example.com".to_owned()' \
                     '"relay-server".to_owned(), "relay.example.com".to_owned()' \
                     '"key".to_owned(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned()' \
                     '"api-server".to_owned(), "".to_owned()' \
                     '"allow-remote-config-modification".to_owned(), "N".to_owned()'; do
-            grep -qF "($kv)" <<<"$ovr" || { echo "::error::OVERWRITE_SETTINGS does not lock ${kv%%.to_owned*}"; fail=1; }
+            grep -qF "($kv)" <<<"$ovr" || err "OVERWRITE_SETTINGS does not lock ${kv%%.to_owned*}"
           done
           for kv in '"hide-server-settings".to_owned(), "Y".to_owned()' \
-                    '"allow-deep-link-server-settings".to_owned(), "N".to_owned()'; do
-            grep -qF "($kv)" <<<"$bin" || { echo "::error::BUILTIN_SETTINGS does not set ${kv%%.to_owned*}"; fail=1; }
+                    '"allow-deep-link-server-settings".to_owned(), "N".to_owned()' \
+                    '"register-device".to_owned(), "N".to_owned()'; do
+            grep -qF "($kv)" <<<"$bin" || err "BUILTIN_SETTINGS does not set ${kv%%.to_owned*}"
           done
-          grep -qF 'pub const RENDEZVOUS_SERVERS: &[&str] = &["rd.example.com"];' "$cfg" || { echo "::error::RENDEZVOUS_SERVERS not baked"; fail=1; }
-          grep -qF 'pub const RS_PUB_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";' "$cfg" || { echo "::error::RS_PUB_KEY not baked"; fail=1; }
-          grep -qF "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" \
-            flutter/lib/mobile/pages/settings_page.dart || { echo "::error::QR scanner (server import) not hidden"; fail=1; }
-          if grep -qF 'rustdesk.com' <<<"$ovr$bin"; then echo "::error::rustdesk.com in the locked settings"; fail=1; fi
+          grep -qF '("enable-check-update".to_owned(), "N".to_owned())' <<<"$loc" \
+            || err "OVERWRITE_LOCAL_SETTINGS does not lock enable-check-update"
+          grep -qF 'pub const RENDEZVOUS_SERVERS: &[&str] = &["rd.example.com"];' "$cfg" || err "RENDEZVOUS_SERVERS not baked"
+          grep -qF 'pub const RS_PUB_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";' "$cfg" || err "RS_PUB_KEY not baked"
+          grep -qF "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" "$sp" \
+            || err "QR scanner (server import) not hidden"
+          grep -qF "if (isAndroid && !bind.isOutgoingOnly() && bind.mainGetBuildinOption(key: 'register-device') != 'N') // NEWDAYS" "$sp" \
+            || err "Deploy tile not hidden"
+          grep -qF "id = id.split('@').next().unwrap_or_default().to_owned();" src/client.rs \
+            || err "id@server not blocked in src/client.rs"
           exit "$fail"
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}
@@ -363,7 +379,7 @@ jobs:
         if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
         run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
 
-      # Prints only "server config applied (3 values set)" plus the non-secret version line. No diff, no set -x.
+      # Prints only the version line and the summary lines (key names, never values). No diff, no set -x.
       # The server secrets exist only in this step's environment.
       - name: Apply Newdays config
         env:
