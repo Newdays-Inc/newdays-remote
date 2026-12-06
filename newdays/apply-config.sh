@@ -98,6 +98,9 @@ edit(CFG, r'pub const RS_PUB_KEY: &str = [^\n]*',
 #  - api-server "": belt and braces. register-device=N below already makes get_api_server() return "" (API off),
 #    but hbb_common websocket.rs still reads the raw option (ws vs wss); locked so a stored value is never used.
 #  - allow-remote-config-modification "N": also its default; locked so it cannot be switched on.
+#  - proxy-url is deliberately NOT in this list: Config::get_network_type() returns ProxySocks whenever this map has
+#    the key at all, even "", which would route every connection through a non-existent proxy. set_socks below is
+#    neutralised instead.
 # Key names: libs/base/src/config/keys.rs (OPTION_CUSTOM_RENDEZVOUS_SERVER, OPTION_API_SERVER, OPTION_KEY,
 # OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION) and hbb_common keys::OPTION_RELAY_SERVER. Values were validated above
 # (host[:port] / base64), so they cannot break out of the Rust string literals.
@@ -122,9 +125,7 @@ edit(CFG, r'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> =
 #    heartbeat/sysinfo/strategy sync, login and deploy never run (ui_interface.rs deploy_device fails closed).
 #    The rendezvous registration (RegisterPk) still happens; the flag is only sent along in it.
 #  - hide-proxy-settings "Y": hides the "Socks5/Http(s) Proxy" tile (settings_page.dart _hideProxy), the only mobile
-#    entry to changeSocks5Proxy. proxy-url is deliberately NOT put in OVERWRITE_SETTINGS: Config::get_network_type()
-#    returns ProxySocks whenever that map has the key at all, even "", which would route every connection through a
-#    non-existent proxy. set_socks below is neutralised instead.
+#    entry to changeSocks5Proxy (why proxy-url is not locked: see LOCKED above).
 BUILTIN = [
     ("hide-server-settings", "Y"),
     ("allow-deep-link-server-settings", "N"),
@@ -172,7 +173,8 @@ ID_STRIP = ("        let mut id = id;\n"
 edit(CLIENT, r'        let mut id = id;\r?\n(?:        // NEWDAYS[^\r\n]*\r?\n        id = [^\r\n]*\r?\n)?        if id\.contains\("@"\) \{', ID_STRIP)
 # Proxy: ui_interface.rs set_socks (Flutter main_set_socks, the proxy dialog's save) builds the Socks5Server from its
 # arguments; make it always build the empty one, so on Android it stores "no proxy" (Config::set_socks(None)) whatever
-# a dialog reached some other way passes, and clears any stored proxy. The other writers of Config2::socks are the
+# a dialog reached some other way passes. A proxy stored before would be overwritten by any call to it; with the tile
+# hidden, nothing calls it. The other writers of Config2::socks are the
 # IPC handler and ipc::set_socks/get_socks, which only a desktop UI process talks to (ui_interface calls ipc::set_socks
 # only off Android/iOS); Android has no such client. The arguments are consumed so rustc reports no unused variables.
 UI = "src/ui_interface.rs"
@@ -184,6 +186,29 @@ edit(UI, r'pub fn set_socks\(proxy: String, username: String, password: String\)
          r'(?:    let socks = config::Socks5Server \{\r?\n        proxy,\r?\n        username,\r?\n        password,\r?\n    \};\r?\n'
          r'|    // NEWDAYS[^\r\n]*\r?\n    let _ = [^\r\n]*\r?\n    let socks = config::Socks5Server::default\(\);\r?\n)',
      SOCKS_OFF)
+# No Settings tab on Android (owner decision: our defaults only). HomePageState.initPages() adds SettingsPage last and
+# unconditionally; skip it on Android, keep it elsewhere. Nothing else on Android opens SettingsPage (no route, push,
+# deep link or notification does). The chat shortcuts select tab index 1 (Chat), unchanged because Settings was the
+# last tab, and the back button returns to index 0. Connection, Chat and Share screen still give BottomNavigationBar
+# the 2+ items it needs: only conn-type (HARD_SETTINGS, from a signed custom.txt; ours has none) would drop tabs.
+HOME = "flutter/lib/mobile/pages/home_page.dart"
+NO_SETTINGS_TAB = "    if (!isAndroid) _pages.add(SettingsPage()); // NEWDAYS: no Settings tab on Android (defaults only)"
+edit(HOME, r'^    (?:if \(!isAndroid\) )?_pages\.add\(SettingsPage\(\)\);[^\r\n]*', NO_SETTINGS_TAB, flags=re.M)
+# Licence notice: AGPL-3.0 s5(d) asks an interactive UI to show Appropriate Legal Notices. Upstream shows them in
+# Settings > About, which Android no longer has, so the Share screen tab gets one line at the bottom of its scroll view
+# (after the spacer that ends the column), tappable to open our source. Plain English: no translate() key fits.
+SERVER_PAGE = "flutter/lib/mobile/pages/server_page.dart"
+SOURCE_URL = "https://github.com/jaselee0905/newdays-remote"
+NOTICE_IMPORT = "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS: licence notice link"
+edit(SERVER_PAGE, r"import 'package:provider/provider\.dart';(?:\r?\nimport 'package:url_launcher/[^\r\n]*// NEWDAYS[^\r\n]*)?",
+     "import 'package:provider/provider.dart';\n" + NOTICE_IMPORT)
+NOTICE = ("                        InkWell(onTap: () => launchUrl(Uri.parse('%s')), child: const Padding("
+          "padding: EdgeInsets.all(8), child: Text('Based on RustDesk (AGPL-3.0). Source: %s', "
+          "textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: MyTheme.darkGray, "
+          "decoration: TextDecoration.underline)))), // NEWDAYS: licence notice"
+          % (SOURCE_URL, SOURCE_URL[len("https://"):]))
+edit(SERVER_PAGE, r"SizedBox\.fromSize\(size: const Size\(0, 15\.0\)\),(?:\r?\n[^\r\n]*// NEWDAYS: licence notice)?",
+     "SizedBox.fromSize(size: const Size(0, 15.0)),\n" + NOTICE)
 
 # Self-check: re-read the patched files and confirm every lock is present (never prints the values).
 with open(CFG, encoding="utf-8") as f:
@@ -211,6 +236,14 @@ with open(CLIENT, encoding="utf-8") as f:
 with open(UI, encoding="utf-8") as f:
     if f.read().count(SOCKS_OFF) != 1:
         fail(UI + ": set_socks still stores a proxy")
+with open(HOME, encoding="utf-8") as f:
+    home = f.read()
+if home.count(NO_SETTINGS_TAB) != 1 or re.search(r'^\s*_pages\.add\(SettingsPage\(\)\);', home, re.M):
+    fail(HOME + ": the Settings tab is still added on Android")
+with open(SERVER_PAGE, encoding="utf-8") as f:
+    srv = f.read()
+if srv.count(NOTICE_IMPORT) != 1 or srv.count(NOTICE) != 1:
+    fail(SERVER_PAGE + ": licence notice missing")
 
 edit("flutter/android/app/build.gradle", r'applicationId "[^"]*"', 'applicationId "%s"' % app_id)
 
@@ -256,7 +289,7 @@ if gh:
 print("version: code=%d name=%s" % (code, name))
 print("branding applied: app name, application id, placeholder icons")
 print("server config applied (3 values set, locked: %s; local: %s; built-in: %s; hard: %s; id@server blocked; "
-      "proxy setter off)"
+      "proxy setter off; no Settings tab on Android; licence notice on Share screen)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
 PY

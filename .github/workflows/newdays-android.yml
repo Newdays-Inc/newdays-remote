@@ -108,9 +108,24 @@ jobs:
             || err "Deploy tile not hidden"
           grep -qF "id = id.split('@').next().unwrap_or_default().to_owned();" src/client.rs \
             || err "id@server not blocked in src/client.rs"
-          n="$(grep -cF 'let socks = config::Socks5Server::default();' src/ui_interface.rs || true)"
-          [ "$n" = 1 ] || err "set_socks not neutralised in src/ui_interface.rs ($n matches, expected 1)"
-          grep -qF '// NEWDAYS: proxy lock.' src/ui_interface.rs || err "set_socks patch marker missing"
+          # set_socks: the body must open with our marker and, two lines on, the empty Socks5Server.
+          n="$(grep -cF 'pub fn set_socks(' src/ui_interface.rs || true)"
+          [ "$n" = 1 ] || err "set_socks defined $n times in src/ui_interface.rs (expected 1)"
+          socks="$(grep -A3 -F 'pub fn set_socks(' src/ui_interface.rs | tr -d '\r')"
+          [ "$(sed -n 2p <<<"$socks")" = '    // NEWDAYS: proxy lock. Ignore the arguments: never store a proxy (an empty one means "none").' ] \
+            && [ "$(sed -n 4p <<<"$socks")" = '    let socks = config::Socks5Server::default();' ] \
+            || err "set_socks not neutralised in src/ui_interface.rs"
+          # No Settings tab on Android, and the licence notice (AGPL-3.0 s5(d)) on the Share screen tab instead.
+          home=flutter/lib/mobile/pages/home_page.dart
+          srv=flutter/lib/mobile/pages/server_page.dart
+          grep -qF 'if (!isAndroid) _pages.add(SettingsPage()); // NEWDAYS' "$home" || err "Settings tab not removed on Android"
+          ! grep -qE '^\s*_pages\.add\(SettingsPage\(\)\);' "$home" || err "Settings tab still added unconditionally"
+          grep -qF "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS" "$srv" \
+            || err "licence notice: url_launcher import missing"
+          grep -F '// NEWDAYS: licence notice' "$srv" \
+            | grep -F "launchUrl(Uri.parse('https://github.com/jaselee0905/newdays-remote'))" \
+            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/jaselee0905/newdays-remote'" >/dev/null \
+            || err "licence notice missing on the Share screen tab"
           exit "$fail"
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}

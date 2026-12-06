@@ -20,6 +20,12 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   `allow-remote-config-modification` to `N`. The "ID/Relay Server" settings entry, the QR-scan import and
   `rustdesk://config/` deep links are disabled via `BUILTIN_SETTINGS`. A peer ID like `ID@host?key=K` or `ID@public`
   is reduced to `ID` on our server (`src/client.rs`). Changing the server means a new build.
+* **No Settings tab on Android: our defaults only.** `home_page.dart` does not add the Settings page on Android, and
+  nothing else on Android opens it, so no option can be changed in its UI (language and theme follow the system;
+  start on boot, floating window, keep screen on and the rest stay at their defaults). The Share screen tab's menu
+  (approve mode, passwords) stays. The Share screen tab shows the licence notice "Based on RustDesk (AGPL-3.0)" with a
+  link to this repository, which the removed Settings > About section used to cover. The settings-page patches below
+  (hidden server, proxy, Deploy and QR entries) stay as defence in depth.
 * **No login, no proxy.** `disable-account=Y` in `HARD_SETTINGS` hides every account/login entry (Settings >
   Account, the end-of-connection note switch, the session "Note" item, the Address book and Accessible devices tabs).
   `hide-proxy-settings=Y` in `BUILTIN_SETTINGS` hides "Socks5/Http(s) Proxy", and `set_socks` in `src/ui_interface.rs`
@@ -29,12 +35,14 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   or deploy; the Deploy tile is hidden). `enable-check-update=N` stops the start-up check to `api.rustdesk.com`. The
   device still registers with the rendezvous server and gets an ID. The unit job checks all of this in the dry-run
   tree; `apply-config.sh` self-checks in every build.
-* **Known residual gaps** (none lets the app change the server): the "Check for software update on startup" toggle
-  is still shown but has no effect; an `ID@otherhost` entry silently connects to `ID` on our server (the peer's password is still required). Links the user
-  taps ("powered by", About, privacy policy, the update banner's download link) still open `rustdesk.com` in a browser.
-  A direct IP or `host:port` peer entry connects peer-to-peer without any rendezvous server (no other server or key is
-  involved). NAT probing and WebRTC ICE contact public STUN servers (Cloudflare, Google and others,
-  `libs/hbb_common/src/webrtc.rs`): automatic traffic, but not to `rustdesk.com` and carrying no settings.
+* **Known residual gaps** (none lets the app change the server): an `ID@otherhost` entry silently connects to `ID` on
+  our server (the peer's password is still required). The `rustdesk.com` links ("powered by", About, privacy policy)
+  were only on the Settings page and are unreachable on Android; the update banner's download link only shows after
+  an update check, which is off. Links the user taps can still open a browser: a link inside a message box, and the
+  Wayland keyboard prompt's `github.com/rustdesk` issue link in a remote session. A direct IP or `host:port` peer
+  entry connects peer-to-peer without any rendezvous server (no other server or key is involved). NAT probing and
+  WebRTC ICE contact public STUN servers (Cloudflare, Google and others, `libs/hbb_common/src/webrtc.rs`): automatic
+  traffic, but not to `rustdesk.com` and carrying no settings.
 * **Server settings are not in the source.** They are GitHub Actions **secrets** (not variables: a variable is printed
   in the step header before any mask can apply, and the logs are public): `NEWDAYS_RENDEZVOUS_HOST`,
   `NEWDAYS_RELAY_HOST`, `NEWDAYS_RS_PUB_KEY`. Only the apply-config step receives them.
