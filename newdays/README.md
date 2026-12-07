@@ -19,15 +19,21 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   map before any stored option), and saving those keys is refused. `api-server` is locked empty and
   `allow-remote-config-modification` to `N`. The "ID/Relay Server" settings entry, the QR-scan import and
   `rustdesk://config/` deep links are disabled via `BUILTIN_SETTINGS`. A peer ID like `ID@host?key=K` or `ID@public`
-  is reduced to `ID` on our server (`src/client.rs`). Changing the server means a new build.
-* **No Settings tab on Android: our defaults only.** `home_page.dart` does not add the Settings page on Android, and
-  nothing else on Android opens it, so no option can be changed in its UI (language and theme follow the system;
-  start on boot, floating window, keep screen on and the rest stay at their defaults). The Share screen tab's menu
-  (approve mode, passwords) stays. The Share screen tab shows the licence notice "Based on RustDesk (AGPL-3.0)" with a
-  link to this repository, which the removed Settings > About section used to cover. The settings-page patches below
-  (hidden server, proxy, Deploy and QR entries) stay as defence in depth.
-* **No login, no proxy.** `disable-account=Y` in `HARD_SETTINGS` hides every account/login entry (Settings >
-  Account, the end-of-connection note switch, the session "Note" item, the Address book and Accessible devices tabs).
+  is reduced to `ID` on our server (`src/client.rs`; defence in depth, as the device no longer connects out).
+  Changing the server means a new build.
+* **Android is one screen: the Share screen.** No tab bar and no Settings, Connect or Chat tab (owner decision,
+  2026-12-06). `conn-type=incoming` in `HARD_SETTINGS` makes the device incoming-only: the Connect tab is not built
+  and `src/client.rs` refuses every outgoing session (remote, file transfer, port forward; by ID, `ID@host`, direct IP
+  or `host:port`) before it connects. Incoming sessions are unchanged. `home_page.dart` adds only the Share screen on
+  Android and builds no tab bar for a single page; the chat button on a connected client's card (it opened the Chat
+  tab) is hidden. A chat message from the operator still shows upstream's floating chat button, which opens a chat
+  window. No option can be changed on the device (language and theme follow the system; start on boot, floating
+  window, keep screen on and the rest stay at their defaults). The Share screen's menu (approve mode, passwords)
+  stays, and the screen ends with the licence notice "Based on RustDesk (AGPL-3.0)" with a link to this repository,
+  which the removed About section used to cover. The settings-page patches below (hidden server, proxy, Deploy and QR
+  entries) stay as defence in depth. Wave 5.2 will trim the Share screen.
+* **No login, no proxy.** `disable-account=Y` in `HARD_SETTINGS` hides every account/login entry (the Account
+  section, the end-of-connection note switch, the session "Note" item, the Address book and Accessible devices tabs).
   `hide-proxy-settings=Y` in `BUILTIN_SETTINGS` hides "Socks5/Http(s) Proxy", and `set_socks` in `src/ui_interface.rs`
   always stores "no proxy", whatever it is passed. `proxy-url` is deliberately not locked: its presence in
   `OVERWRITE_SETTINGS`, even empty, would force every connection through a proxy. "Use WebSocket" stays.
@@ -35,21 +41,21 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   or deploy; the Deploy tile is hidden). `enable-check-update=N` stops the start-up check to `api.rustdesk.com`. The
   device still registers with the rendezvous server and gets an ID. The unit job checks all of this in the dry-run
   tree; `apply-config.sh` self-checks in every build.
-* **Known residual gaps** (none lets the app change the server): an `ID@otherhost` entry silently connects to `ID` on
-  our server (the peer's password is still required). The `rustdesk.com` links ("powered by", About, privacy policy)
-  were only on the Settings page and are unreachable on Android; the update banner's download link only shows after
-  an update check, which is off. Links the user taps can still open a browser: a link inside a message box, and the
-  Wayland keyboard prompt's `github.com/rustdesk` issue link in a remote session. A direct IP or `host:port` peer
-  entry connects peer-to-peer without any rendezvous server (no other server or key is involved). NAT probing and
-  WebRTC ICE contact public STUN servers (Cloudflare, Google and others, `libs/hbb_common/src/webrtc.rs`): automatic
-  traffic, but not to `rustdesk.com` and carrying no settings.
+* **Known residual gaps** (none lets the app change the server): NAT probing and WebRTC ICE contact public STUN
+  servers (Cloudflare, Google and others, `libs/hbb_common/src/webrtc.rs`): automatic traffic, but not to
+  `rustdesk.com` and carrying no settings. Closed by the single screen and incoming-only mode: `ID@otherhost`, direct
+  IP and `host:port` entries (the device cannot connect out at all), and the browser links of outgoing sessions (the
+  session message-box links and the Wayland keyboard prompt's `github.com/rustdesk` issue link). The `rustdesk.com`
+  links ("powered by", About, privacy policy) were only on the Settings page, and the update banner needs the update
+  check, which is off.
 * **Server settings are not in the source.** They are GitHub Actions **secrets** (not variables: a variable is printed
   in the step header before any mask can apply, and the logs are public): `NEWDAYS_RENDEZVOUS_HOST`,
   `NEWDAYS_RELAY_HOST`, `NEWDAYS_RS_PUB_KEY`. Only the apply-config step receives them.
   `newdays/config/server.env.example` shows the shape with placeholders; for a local dry run copy it to
   `newdays/config/server.env` (git-ignored), `set -a; . newdays/config/server.env; set +a`, run
   `newdays/apply-config.sh`, then revert the generated edits (`git checkout -- <the touched files>` and
-  `git -C libs/hbb_common checkout -- .`; stage your own work first).
+  `git -C libs/hbb_common checkout -- .`, delete `flutter/flutter_launcher_icons-newdays.yaml`; stage your own work
+  first).
 * Dev builds are signed in CI with the dev keystore from the secrets `DEV_KEYSTORE_B64`, `DEV_KEYSTORE_PASSWORD`,
   `DEV_KEY_ALIAS`, `DEV_KEY_PASSWORD`. Release signing keys never go to GitHub.
 * **Downloads are encrypted.** Artifacts of a public repo are downloadable by any signed-in GitHub user and the APK

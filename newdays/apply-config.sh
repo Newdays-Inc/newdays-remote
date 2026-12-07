@@ -140,8 +140,16 @@ edit(CFG, r'pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = [
 # (peer_tab_model.dart, the only place their Login buttons live), and skips the account refresh (user_model.dart).
 # Login cannot work anyway without the API (register-device=N). HARD_SETTINGS is otherwise only filled from a
 # custom.txt signed with RustDesk's key (common.rs inserts keys, never clears), so it cannot be undone on the device.
+# conn-type "incoming" (owner decision: the device is only ever controlled) makes config::is_incoming_only() true
+# (bind.isIncomingOnly()). src/client.rs Client::_start, the entry of every outgoing session (remote, file transfer,
+# view camera, terminal, port forward), then bails "Incoming only mode" before connecting, so ID, ID@host, direct IP
+# and host:port are all refused. Its one exception, is_switch_sides_back, is always false on Android (switch sides is
+# desktop-only, like the second incoming-only check in handle_hash). home_page.dart initPages() already skips the
+# Connection tab for it. Nothing else on Android reads it: the server, the rendezvous registration and incoming
+# sessions only test conn-type "outgoing". A signed custom.txt setting conn-type "outgoing" is unsupported.
 HARD = [
     ("disable-account", "Y"),
+    ("conn-type", "incoming"),
 ]
 edit(CFG, r'pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
      'pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(HARD))
@@ -174,9 +182,9 @@ edit(CLIENT, r'        let mut id = id;\r?\n(?:        // NEWDAYS[^\r\n]*\r?\n  
 # Proxy: ui_interface.rs set_socks (Flutter main_set_socks, the proxy dialog's save) builds the Socks5Server from its
 # arguments; make it always build the empty one, so on Android it stores "no proxy" (Config::set_socks(None)) whatever
 # a dialog reached some other way passes. A proxy stored before would be overwritten by any call to it; with the tile
-# hidden, nothing calls it. The other writers of Config2::socks are the
-# IPC handler and ipc::set_socks/get_socks, which only a desktop UI process talks to (ui_interface calls ipc::set_socks
-# only off Android/iOS); Android has no such client. The arguments are consumed so rustc reports no unused variables.
+# hidden, nothing calls it. The other writers of Config2::socks are the IPC handler and ipc::set_socks/get_socks, which
+# only a desktop UI process talks to (ui_interface calls ipc::set_socks only off Android/iOS); Android has no such
+# client. The arguments are consumed so rustc reports no unused variables.
 UI = "src/ui_interface.rs"
 SOCKS_OFF = ("pub fn set_socks(proxy: String, username: String, password: String) {\n"
              "    // NEWDAYS: proxy lock. Ignore the arguments: never store a proxy (an empty one means \"none\").\n"
@@ -188,23 +196,40 @@ edit(UI, r'pub fn set_socks\(proxy: String, username: String, password: String\)
      SOCKS_OFF)
 # No Settings tab on Android (owner decision: our defaults only). HomePageState.initPages() adds SettingsPage last and
 # unconditionally; skip it on Android, keep it elsewhere. Nothing else on Android opens SettingsPage (no route, push,
-# deep link or notification does). The chat shortcuts select tab index 1 (Chat), unchanged because Settings was the
-# last tab, and the back button returns to index 0. Connection, Chat and Share screen still give BottomNavigationBar
-# the 2+ items it needs: only conn-type (HARD_SETTINGS, from a signed custom.txt; ours has none) would drop tabs.
+# deep link or notification does).
 HOME = "flutter/lib/mobile/pages/home_page.dart"
 NO_SETTINGS_TAB = "    if (!isAndroid) _pages.add(SettingsPage()); // NEWDAYS: no Settings tab on Android (defaults only)"
 edit(HOME, r'^    (?:if \(!isAndroid\) )?_pages\.add\(SettingsPage\(\)\);[^\r\n]*', NO_SETTINGS_TAB, flags=re.M)
-# Licence notice: AGPL-3.0 s5(d) asks an interactive UI to show Appropriate Legal Notices. Upstream shows them in
-# Settings > About, which Android no longer has, so the Share screen tab gets one line at the bottom of its scroll view
-# (after the spacer that ends the column), tappable to open our source. Plain English: no translate() key fits.
+# Single screen on Android (owner decision): the Share screen only, no Connect or Chat tab and no tab bar. The
+# Connection tab is already gone (conn-type=incoming above). The Android-only block of initPages() adds ChatPage then
+# ServerPage; add ServerPage alone, leaving _chatPageTabIndex at -1 so isChatPageCurrentTab stays false (the AppBar
+# title is the app name, incoming chat messages count as unread). BottomNavigationBar asserts 2+ items, so build none
+# for a single page; _selectedIndex then stays 0 and the back button leaves the app as before. Incoming chat still
+# works: chat_model.dart showChatIconOverlay() only skips its floating chat button while the bar's tab 1 is selected,
+# and with no bar it always shows it (it opens the floating chat window). The client card's chat button selected tab 1
+# through the bar (navigationBarKey); with no Chat tab it would do nothing, so it is hidden on Android.
+NO_CHAT_TAB = "      _pages.add(ServerPage()); // NEWDAYS: Share screen only on Android (no Chat tab)"
+edit(HOME, r'      _chatPageTabIndex = _pages\.length;\r?\n      _pages\.addAll\(\[ChatPage\(type: ChatPageType\.mobileMain\), ServerPage\(\)\]\);'
+           r'|      _pages\.add\(ServerPage\(\)\); // NEWDAYS[^\r\n]*', NO_CHAT_TAB)
+NO_TAB_BAR = "          bottomNavigationBar: _pages.length < 2 ? null : BottomNavigationBar( // NEWDAYS: no tab bar for one page"
+edit(HOME, r'^          bottomNavigationBar: (?:_pages\.length < 2 \? null : )?BottomNavigationBar\([^\r\n]*', NO_TAB_BAR,
+     flags=re.M)
 SERVER_PAGE = "flutter/lib/mobile/pages/server_page.dart"
+NO_CHAT_BUTTON = "child: isAndroid || client.isFileTransfer || !client.authorized // NEWDAYS: no Chat tab to open"
+edit(SERVER_PAGE, r'child: (?:isAndroid \|\| )?client\.isFileTransfer \|\| !client\.authorized[^\r\n]*', NO_CHAT_BUTTON)
+# Licence notice: AGPL-3.0 s5(d) asks an interactive UI to show Appropriate Legal Notices. Upstream shows them in
+# Settings > About, which Android no longer has, so the Share screen gets one line at the bottom of its scroll view
+# (after the spacer that ends the column), tappable to open our source. Plain English: no translate() key fits.
+# 12 px; #555555 on the white light-theme background is 7.4:1, #B0B0B0 on the dark theme's #18191E is 8:1 (both above
+# WCAG AA 4.5:1; the theme follows the system on Android). The builder's `context` picks the theme.
 SOURCE_URL = "https://github.com/jaselee0905/newdays-remote"
 NOTICE_IMPORT = "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS: licence notice link"
 edit(SERVER_PAGE, r"import 'package:provider/provider\.dart';(?:\r?\nimport 'package:url_launcher/[^\r\n]*// NEWDAYS[^\r\n]*)?",
      "import 'package:provider/provider.dart';\n" + NOTICE_IMPORT)
-NOTICE = ("                        InkWell(onTap: () => launchUrl(Uri.parse('%s')), child: const Padding("
-          "padding: EdgeInsets.all(8), child: Text('Based on RustDesk (AGPL-3.0). Source: %s', "
-          "textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: MyTheme.darkGray, "
+NOTICE = ("                        InkWell(onTap: () => launchUrl(Uri.parse('%s')), child: Padding("
+          "padding: const EdgeInsets.all(8), child: Text('Based on RustDesk (AGPL-3.0). Source: %s', "
+          "textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == "
+          "Brightness.dark ? const Color(0xFFB0B0B0) : const Color(0xFF555555), "
           "decoration: TextDecoration.underline)))), // NEWDAYS: licence notice"
           % (SOURCE_URL, SOURCE_URL[len("https://"):]))
 edit(SERVER_PAGE, r"SizedBox\.fromSize\(size: const Size\(0, 15\.0\)\),(?:\r?\n[^\r\n]*// NEWDAYS: licence notice)?",
@@ -240,8 +265,14 @@ with open(HOME, encoding="utf-8") as f:
     home = f.read()
 if home.count(NO_SETTINGS_TAB) != 1 or re.search(r'^\s*_pages\.add\(SettingsPage\(\)\);', home, re.M):
     fail(HOME + ": the Settings tab is still added on Android")
+if home.count(NO_CHAT_TAB) != 1 or "ChatPage(type: ChatPageType.mobileMain)" in home or "_chatPageTabIndex = _pages" in home:
+    fail(HOME + ": the Chat tab is still added on Android")
+if home.count(NO_TAB_BAR) != 1:
+    fail(HOME + ": the tab bar is still built for a single page")
 with open(SERVER_PAGE, encoding="utf-8") as f:
     srv = f.read()
+if srv.count(NO_CHAT_BUTTON) != 1:
+    fail(SERVER_PAGE + ": the client card's chat button is still shown on Android")
 if srv.count(NOTICE_IMPORT) != 1 or srv.count(NOTICE) != 1:
     fail(SERVER_PAGE + ": licence notice missing")
 
@@ -289,7 +320,7 @@ if gh:
 print("version: code=%d name=%s" % (code, name))
 print("branding applied: app name, application id, placeholder icons")
 print("server config applied (3 values set, locked: %s; local: %s; built-in: %s; hard: %s; id@server blocked; "
-      "proxy setter off; no Settings tab on Android; licence notice on Share screen)"
+      "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
 PY

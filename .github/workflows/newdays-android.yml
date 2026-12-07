@@ -100,6 +100,8 @@ jobs:
             || err "OVERWRITE_LOCAL_SETTINGS does not lock enable-check-update"
           grep -qF '("disable-account".to_owned(), "Y".to_owned())' <<<"$hrd" \
             || err "HARD_SETTINGS does not set disable-account (login entries shown)"
+          grep -qF '("conn-type".to_owned(), "incoming".to_owned())' <<<"$hrd" \
+            || err "HARD_SETTINGS does not set conn-type=incoming (device can connect out)"
           grep -qF 'pub const RENDEZVOUS_SERVERS: &[&str] = &["rd.example.com"];' "$cfg" || err "RENDEZVOUS_SERVERS not baked"
           grep -qF 'pub const RS_PUB_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";' "$cfg" || err "RS_PUB_KEY not baked"
           grep -qF "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" "$sp" \
@@ -115,17 +117,30 @@ jobs:
           [ "$(sed -n 2p <<<"$socks")" = '    // NEWDAYS: proxy lock. Ignore the arguments: never store a proxy (an empty one means "none").' ] \
             && [ "$(sed -n 4p <<<"$socks")" = '    let socks = config::Socks5Server::default();' ] \
             || err "set_socks not neutralised in src/ui_interface.rs"
-          # No Settings tab on Android, and the licence notice (AGPL-3.0 s5(d)) on the Share screen tab instead.
+          # Android is one screen: the Share screen. No Settings, Connect or Chat tab, no tab bar, no chat button on the
+          # client card (it selected the Chat tab), and the licence notice (AGPL-3.0 s5(d)) at the bottom of the screen.
           home=flutter/lib/mobile/pages/home_page.dart
           srv=flutter/lib/mobile/pages/server_page.dart
           grep -qF 'if (!isAndroid) _pages.add(SettingsPage()); // NEWDAYS' "$home" || err "Settings tab not removed on Android"
           ! grep -qE '^\s*_pages\.add\(SettingsPage\(\)\);' "$home" || err "Settings tab still added unconditionally"
+          grep -qF '_pages.add(ServerPage()); // NEWDAYS' "$home" || err "Share screen not added alone on Android"
+          ! grep -qF 'ChatPage(type: ChatPageType.mobileMain)' "$home" || err "Chat tab still added on Android"
+          ! grep -qF '_chatPageTabIndex = _pages' "$home" || err "chat tab index still set (isChatPageCurrentTab)"
+          grep -qF 'bottomNavigationBar: _pages.length < 2 ? null : BottomNavigationBar( // NEWDAYS' "$home" \
+            || err "tab bar still built for a single page (BottomNavigationBar asserts 2+ items)"
+          grep -qF 'child: isAndroid || client.isFileTransfer || !client.authorized // NEWDAYS' "$srv" \
+            || err "client card chat button (selects the removed Chat tab) still shown on Android"
           grep -qF "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS" "$srv" \
             || err "licence notice: url_launcher import missing"
-          grep -F '// NEWDAYS: licence notice' "$srv" \
+          # The notice must be the line right after the spacer that ends the Share screen column.
+          n="$(grep -cF 'SizedBox.fromSize(size: const Size(0, 15.0)),' "$srv" || true)"
+          [ "$n" = 1 ] || err "Share screen spacer found $n times in $srv (expected 1)"
+          grep -A1 -F 'SizedBox.fromSize(size: const Size(0, 15.0)),' "$srv" | tr -d '\r' | sed -n 2p \
+            | grep -F '// NEWDAYS: licence notice' \
             | grep -F "launchUrl(Uri.parse('https://github.com/jaselee0905/newdays-remote'))" \
-            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/jaselee0905/newdays-remote'" >/dev/null \
-            || err "licence notice missing on the Share screen tab"
+            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/jaselee0905/newdays-remote'" \
+            | grep -F 'fontSize: 12' | grep -F 'const Color(0xFF555555)' >/dev/null \
+            || err "licence notice missing on the Share screen (or not right after its spacer, or not 12 px #555555)"
           exit "$fail"
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}
