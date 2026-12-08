@@ -4,8 +4,8 @@
 // report/PendingReports: temp file + fsync + rename, then the directory fsynced.
 //  - A file that cannot be READ now (IOException) or a value the box cannot open NOW (Keystore busy, ...): the store is
 //    unavailable for this call (nothing cached, nothing written over it); the caller answers `busy` / `not_ready`.
-//    Escape hatch (wave 5.4): the same file Unavailable 5 times over at least 24 h (UnavailableStreak, counted across
-//    restarts) is treated as unusable, below.
+//    Escape hatch (wave 5.4): the same file Unavailable on 5 occasions (at least 1 h apart) over at least 24 h
+//    (UnavailableStreak, counted across restarts) is treated as unusable, below.
 //  - A file that does not PARSE, or a value that can never be opened again (the Keystore key is gone, e.g. app data
 //    cleared, or the value was tampered with): moved aside (`.bad`) and an EMPTY state starts. The next service start
 //    then generates a new password and the updater reports it (s4.3 first-run path); an open rotation is forgotten
@@ -68,9 +68,11 @@ object SealedValues {
         is UnrecoverableKeyException,
         -> Opened.Invalid
         is InvalidKeyException -> {
-            val ks = if (isA(e, permanentlyInvalidated)) null else keyStoreCause(e)
-            // Not caused by the Keystore daemon, or the Keystore itself says the failure is permanent: Invalid.
-            if (ks == null || transientFailure(ks) == false) Opened.Invalid else Opened.Unavailable
+            // KeyPermanentlyInvalidatedException, or not caused by the Keystore: Invalid. Caused by a KeyStoreException:
+            // always Unavailable, whatever it says about itself (Keystore system errors report isTransientFailure()
+            // false too, and one daemon hiccup must not cost the password); a failure that never heals is caught by
+            // UnavailableStreak (review round).
+            if (isA(e, permanentlyInvalidated) || !causedByKeyStore(e)) Opened.Invalid else Opened.Unavailable
         }
         else -> Opened.Unavailable
     }
@@ -86,60 +88,51 @@ object SealedValues {
     }
 
     /**
-     * The first cause of [e] that is a KeyStoreException: java.security.KeyStoreException or Android's
-     * android.security.KeyStoreException (API 33+ public, thrown by Keystore 2.0), matched by simple name; null when
-     * there is none. Cycles are cut.
+     * A cause of [e] is a KeyStoreException: java.security.KeyStoreException or Android's android.security
+     * .KeyStoreException (API 33+ public, thrown by Keystore 2.0), matched by simple name. Cycles are cut.
      */
-    private fun keyStoreCause(e: Throwable): Throwable? {
+    private fun causedByKeyStore(e: Throwable): Boolean {
         val seen = HashSet<Throwable>()
         var c = e.cause
         while (c != null && seen.add(c)) {
             var k: Class<*>? = c.javaClass
             while (k != null) {
-                if (k.simpleName == "KeyStoreException") return c
+                if (k.simpleName == "KeyStoreException") return true
                 k = k.superclass
             }
             c = c.cause
         }
-        return null
-    }
-
-    /**
-     * android.security.KeyStoreException.isTransientFailure() (API 33), by reflection: true/false when the Keystore
-     * says so, null when the method does not exist (java.security.KeyStoreException, older Android) or fails.
-     */
-    private fun transientFailure(ks: Throwable): Boolean? = try {
-        ks.javaClass.getMethod("isTransientFailure").invoke(ks) as? Boolean
-    } catch (e: Exception) { // NoSuchMethodException, IllegalAccessException, InvocationTargetException, ...
-        null
+        return false
     }
 }
 
 /**
- * The escape hatch for an Unavailable that never heals (wave 5.4 review): consecutive Unavailable reads of the SAME store
- * content, counted in a small plain-text file next to the store ("count firstMs fingerprint"; no secret: the
- * fingerprint is a SHA-256 of the sealed file), so the count survives restarts. After [MAX_RESULTS] results spanning at
- * least [MIN_SPAN_MS] the store is treated as unusable (moved aside, new password), instead of `busy`/`not_ready`
- * forever. Any successful read, a changed file or a clock that stepped back starts over. Pure JVM (JUnit).
+ * The escape hatch for an Unavailable that never heals (wave 5.4 review): Unavailable reads of the SAME store content,
+ * counted per occasion (a failure counts only if at least [MIN_GAP_MS] passed since the last counted one, so a burst at
+ * boot counts once) in a small plain-text file next to the store ("count firstMs lastCountedMs fingerprint"; no secret:
+ * the fingerprint is a SHA-256 of the sealed file), so the count survives restarts. After [MAX_RESULTS] counted
+ * occasions spanning at least [MIN_SPAN_MS] the store is treated as unusable (moved aside, new password), instead of
+ * `busy`/`not_ready` forever. Any successful read, a changed file or a clock that stepped back starts over. Pure JVM.
  */
 class UnavailableStreak(private val file: File) {
     /** One Unavailable read of the store content [fingerprint] at [nowMs] (wall clock). True: give up (Invalid). */
     fun record(fingerprint: String, nowMs: Long): Boolean {
-        var count = 0
-        var first = nowMs
-        read()?.let { (c, f, fp) ->
-            if (fp == fingerprint && f <= nowMs) {
-                count = c
-                first = f
-            }
+        val old = read()?.takeIf { it.fingerprint == fingerprint && it.firstMs <= it.lastMs && it.lastMs <= nowMs }
+        val next = when {
+            old == null -> State(1, nowMs, nowMs, fingerprint)
+            nowMs - old.lastMs < MIN_GAP_MS -> return old.escalates(nowMs) // the same occasion: not counted again
+            else -> old.copy(count = old.count + 1, lastMs = nowMs)
         }
-        count++
         try {
-            file.writeText("$count $first $fingerprint", Charsets.UTF_8)
+            file.writeText("${next.count} ${next.firstMs} ${next.lastMs} ${next.fingerprint}", Charsets.UTF_8)
         } catch (e: IOException) {
             // Not stored: the streak cannot grow past this process; the store stays Unavailable (as before).
         }
-        return count >= MAX_RESULTS && nowMs - first >= MIN_SPAN_MS
+        return next.escalates(nowMs)
+    }
+
+    private data class State(val count: Int, val firstMs: Long, val lastMs: Long, val fingerprint: String) {
+        fun escalates(nowMs: Long) = count >= MAX_RESULTS && nowMs - firstMs >= MIN_SPAN_MS
     }
 
     /** A successful read (or the store was moved aside): start over. */
@@ -147,10 +140,10 @@ class UnavailableStreak(private val file: File) {
         if (file.exists()) file.delete()
     }
 
-    private fun read(): Triple<Int, Long, String>? = try {
+    private fun read(): State? = try {
         if (!file.exists()) null else {
             val p = file.readText(Charsets.UTF_8).trim().split(' ')
-            if (p.size != 3) null else Triple(p[0].toInt(), p[1].toLong(), p[2])
+            if (p.size != 4) null else State(p[0].toInt(), p[1].toLong(), p[2].toLong(), p[3])
         }
     } catch (e: IOException) {
         null
@@ -161,6 +154,7 @@ class UnavailableStreak(private val file: File) {
     companion object {
         const val MAX_RESULTS = 5
         const val MIN_SPAN_MS = 24L * 60 * 60 * 1000
+        const val MIN_GAP_MS = 60L * 60 * 1000
 
         /** Hex SHA-256 of the store text (identifies "the same sealed file"). */
         fun fingerprint(text: String): String =
@@ -245,7 +239,7 @@ class ControlStore(
             parse(text).also { streak.reset() }
         } catch (e: NotNow) {
             if (streak.record(UnavailableStreak.fingerprint(text), nowMs())) {
-                log("control store: Keystore unavailable ${UnavailableStreak.MAX_RESULTS} times over 24 h: treated as unusable")
+                log("control store: Keystore unavailable on ${UnavailableStreak.MAX_RESULTS} occasions over 24 h: treated as unusable")
                 moveAside("unavailable for good")
             } else {
                 log("control store: Keystore unavailable now")
