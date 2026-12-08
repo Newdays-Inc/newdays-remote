@@ -46,16 +46,16 @@ sealed class InjectOp {
  *  - 0 / LEFT_MOVE: position (a move while left is held drags the finger), as upstream;
  *  - LEFT_DOWN / LEFT_UP: finger down / up at the last move position, as upstream: RustDesk's client sends the
  *    buttons with x = y = 0, the position comes only with moves. A press held still becomes the app's own long press
- *    (the real finger stays down, so upstream's hold timer is not needed);
+ *    (the real finger stays down, so upstream's hold timer is not needed). Differs: a second down while the finger
+ *    is down is ignored (upstream restarts its gesture);
  *  - RIGHT_UP: long press at the last move position, as upstream. Differs: ignored while the finger is down
  *    (upstream's long press cancels the drag gesture; an injected second press would corrupt the touch stream);
  *  - BACK_UP: BACK key, as upstream;
  *  - WHEEL_BUTTON_DOWN / WHEEL_BUTTON_UP: middle click = HOME, held for [RECENTS_HOLD_MS] = RECENTS, as upstream
  *    (decided at the release instead of by a timer, so RECENTS comes at the release);
  *  - MOUSE_TYPE_WHEEL: wheel tick at the last move position, the delta in y (y < 0 = down): a MOUSE_WHEEL_STEP px
- *    swipe, dropped when y = 0 or
- *    the pointer is less than MOUSE_WHEEL_STEP from the top, as upstream. Differs: also dropped while the finger is
- *    down (a second injected press would corrupt the touch stream);
+ *    swipe, dropped when y = 0 or the pointer is less than MOUSE_WHEEL_STEP from the top, as upstream. Differs: also
+ *    dropped while the finger is down (a second injected press would corrupt the touch stream);
  *  - anything else (right down, right drag, legacy wheel masks, trackpad): ignored, as upstream.
  * Touch kinds (from a touch controller): TOUCH_PAN_START / _UPDATE / _END, as upstream (update carries a delta that
  * is subtracted). Differs: a second start lifts the first finger before pressing again.

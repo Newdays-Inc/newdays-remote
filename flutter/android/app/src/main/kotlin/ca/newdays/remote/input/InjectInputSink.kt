@@ -104,16 +104,29 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         handler.post(drain)
     }
 
-    /** Input thread: run the queued work in order until the queue is empty. */
+    /**
+     * Input thread: run the queued work in order until the queue is empty. [draining] is cleared in the same critical
+     * section where the queue is found empty (no lost wake-up); one failing item never stops the rest.
+     */
     private val drain = Runnable {
-        while (true) {
-            val item = synchronized(lock) {
-                queue.poll().also { if (it == null) draining = false }
-            } ?: break
-            when (item) {
-                is Pending.Op -> perform(item.op)
-                is Pending.Task -> item.work()
+        var idle = false
+        try {
+            while (true) {
+                val item = synchronized(lock) {
+                    queue.poll().also { if (it == null) { draining = false; idle = true } }
+                } ?: break
+                try {
+                    when (item) {
+                        is Pending.Op -> perform(item.op)
+                        is Pending.Task -> item.work()
+                    }
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "queued input failed: ${e.javaClass.simpleName}")
+                }
             }
+        } finally {
+            // Something other than a RuntimeException escaped: never leave the queue marked as being worked on.
+            if (!idle) synchronized(lock) { draining = false }
         }
     }
 
@@ -214,10 +227,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         // Characters the virtual keyboard map cannot type (getEvents returns null) are skipped, as with a hardware
         // keyboard; the text itself is never logged.
         val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())
-        if (events == null) {
-            Log.d(TAG, "text not typeable with the virtual key map (${text.length} chars)")
-            return
-        }
+        if (events == null) return
         for (ev in events) {
             if (refused) return
             if (!KeyPlan.isAllowed(ev.keyCode)) continue
@@ -246,8 +256,8 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
             Log.w(TAG, "injection refused (INJECT_EVENTS not granted)")
             onRefused()
         } catch (e: RuntimeException) {
-            // The message carries no input content (it names the event type or the target window's uid).
-            Log.w(TAG, "injection failed: ${e.javaClass.simpleName}: ${e.message}")
+            // Exception class only: the message may name the injected event (a key code) and is never logged.
+            Log.w(TAG, "injection failed: ${e.javaClass.simpleName}")
         }
     }
 

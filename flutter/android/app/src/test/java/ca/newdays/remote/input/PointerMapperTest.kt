@@ -60,9 +60,10 @@ class PointerMapperTest {
     fun clickIsDownThenUpAtThePointer() {
         val p = PointerMapper()
         p.m(0, 300, 400)
-        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 300, 400)), p.m(LEFT_DOWN, 300, 400))
+        // As RustDesk's client sends them: the buttons at (0, 0), the position from the move.
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 300, 400)), p.m(LEFT_DOWN, 0, 0))
         assertTrue(p.isDown)
-        assertEquals(listOf(InjectOp.Touch(Phase.UP, 300, 400)), p.m(LEFT_UP, 300, 400))
+        assertEquals(listOf(InjectOp.Touch(Phase.UP, 300, 400)), p.m(LEFT_UP, 0, 0))
         assertFalse(p.isDown)
     }
 
