@@ -67,6 +67,10 @@ data class Route(val forward: Int?, val actions: List<OverlayAction>)
  * Differs from s6.1 ("16: no"): a move with the right button held (and the left button up) is forwarded as a
  * POSITION-ONLY move (mask 0). Both input paths only record the position from mask 0 (no touch happens: the finger is
  * up), so the next left click lands where the cursor is, also after a right-drag (newdays/DEVIATIONS.md, wave 5.4).
+ * The same for a move with only the middle or back button held (32, 64, ...): mask 0 (the input paths ignore those
+ * masks, so their position would go stale). While the left button is held no ink is drawn (the finger is down: a
+ * stroke would hide what is being dragged). Before the first move of a session the position is unknown: a right click
+ * then pings nothing (the buttons carry 0, 0, which is not where the supporter clicked).
  *
  * Not thread-safe: NewdaysOverlay guards it with its lock.
  */
@@ -78,9 +82,14 @@ class MouseRouter(private val drawThresholdPx: Int) {
     var y = 0
         private set
 
+    /** False until the first move (and again after [reset]): [x]/[y] are not the supporter's pointer yet. */
+    var known = false
+        private set
+
     private var gesture = Gesture.NONE
     private var startX = 0
     private var startY = 0
+    private var startKnown = false
 
     /** True while the right button draws a stroke. */
     val drawing: Boolean
@@ -125,6 +134,10 @@ class MouseRouter(private val drawThresholdPx: Int) {
     /** Every session ended (or the service stops): forget everything; the overlay removes cursor, pings and ink. */
     fun reset(): List<OverlayAction> {
         gesture = Gesture.NONE
+        x = 0
+        y = 0
+        known = false
+        startKnown = false
         return listOf(OverlayAction.Reset)
     }
 
@@ -132,19 +145,29 @@ class MouseRouter(private val drawThresholdPx: Int) {
         val s = if (scale > 0) scale else 1
         x = clamp(rx * s, maxX)
         y = clamp(ry * s, maxY)
+        known = true
         val actions = ArrayList<OverlayAction>(3)
         actions.add(OverlayAction.Cursor(x, y))
+        val leftHeld = buttons and BUTTON_LEFT != 0
         if (buttons and BUTTON_RIGHT == 0) {
-            // 0 and LEFT_MOVE as stock; any other move (middle or back held, ...) unchanged: the input path ignores it.
-            return Route(mask, actions)
+            // 0 and LEFT_MOVE as stock (a drag with the left held, whatever else is held, stays as it is); a move with
+            // only other buttons held (middle, back, ...) goes on as a position-only move: the input paths ignore those
+            // masks, so the position would go stale.
+            return Route(if (leftHeld || buttons == 0) mask else 0, actions)
+        }
+        if (gesture == Gesture.PENDING && !startKnown) {
+            // The right press came before any move: it starts here.
+            startX = x
+            startY = y
+            startKnown = true
         }
         when (gesture) {
-            Gesture.PENDING -> if (beyondThreshold()) {
+            Gesture.PENDING -> if (!leftHeld && beyondThreshold()) {
                 gesture = Gesture.DRAWING
                 actions.add(OverlayAction.StrokeStart(startX, startY))
                 actions.add(OverlayAction.StrokePoint(x, y))
             }
-            Gesture.DRAWING -> actions.add(OverlayAction.StrokePoint(x, y))
+            Gesture.DRAWING -> if (!leftHeld) actions.add(OverlayAction.StrokePoint(x, y)) // no ink while the finger is down
             Gesture.NONE, Gesture.CANCELLED -> {}
         }
         // Right held: never a touch. With the left button up, the position still goes on (mask 0, no touch) so the
@@ -158,6 +181,7 @@ class MouseRouter(private val drawThresholdPx: Int) {
         gesture = Gesture.PENDING
         startX = x
         startY = y
+        startKnown = known
         return Route(null, actions)
     }
 
@@ -165,7 +189,8 @@ class MouseRouter(private val drawThresholdPx: Int) {
         val actions = when (gesture) {
             Gesture.DRAWING -> listOf(OverlayAction.StrokeEnd)
             Gesture.CANCELLED -> emptyList() // a middle click cleared the stroke: nothing more for this gesture
-            Gesture.PENDING, Gesture.NONE -> listOf(OverlayAction.Ping(x, y)) // a quick right click (or its up only)
+            // A quick right click (or its up only), at the pointer; nothing before the first move of the session.
+            Gesture.PENDING, Gesture.NONE -> if (known) listOf(OverlayAction.Ping(x, y)) else emptyList()
         }
         gesture = Gesture.NONE
         return Route(null, actions)

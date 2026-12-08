@@ -17,7 +17,10 @@ import ca.newdays.remote.NewdaysColors
 
 class OverlayView(context: Context, private val model: OverlayModel) : View(context) {
     private val loc = IntArray(2)
-    private val path = Path()
+    private val path = Path() // the stroke being drawn, rebuilt each frame
+
+    // Main thread: one Path per finished stroke (finished strokes never change), keyed by the stroke itself.
+    private val finished = java.util.IdentityHashMap<List<Pt>, Path>()
     private val arrow = Path()
 
     private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -74,7 +77,13 @@ class OverlayView(context: Context, private val model: OverlayModel) : View(cont
         var animating = false
         var hidesAt: Long? = null
         synchronized(model) {
-            for (s in model.strokes) drawStroke(canvas, s)
+            for (s in model.strokes) drawFinished(canvas, s)
+            // Strokes dropped by a clear, a reset or the 200 cap lose their cached Path.
+            if (finished.size > model.strokes.size) {
+                val live = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<List<Pt>, Boolean>())
+                live.addAll(model.strokes)
+                finished.keys.retainAll(live)
+            }
             model.current?.let { drawStroke(canvas, it) }
             val pings = model.pings(now)
             val maxR = dp(PING_DP)
@@ -101,7 +110,23 @@ class OverlayView(context: Context, private val model: OverlayModel) : View(cont
 
     override fun onDetachedFromWindow() {
         removeCallbacks(hideCheck)
+        finished.clear()
         super.onDetachedFromWindow()
+    }
+
+    private fun drawFinished(canvas: Canvas, s: List<Pt>) {
+        if (s.size < 2) {
+            drawStroke(canvas, s)
+            return
+        }
+        val p = finished.getOrPut(s) { Path().also { fill(it, s) } }
+        canvas.drawPath(p, inkPaint)
+    }
+
+    private fun fill(p: Path, s: List<Pt>) {
+        p.rewind()
+        p.moveTo(s[0].x.toFloat(), s[0].y.toFloat())
+        for (i in 1 until s.size) p.lineTo(s[i].x.toFloat(), s[i].y.toFloat())
     }
 
     private fun drawStroke(canvas: Canvas, s: List<Pt>) {
@@ -110,9 +135,7 @@ class OverlayView(context: Context, private val model: OverlayModel) : View(cont
             canvas.drawPoint(s[0].x.toFloat(), s[0].y.toFloat(), inkPaint)
             return
         }
-        path.rewind()
-        path.moveTo(s[0].x.toFloat(), s[0].y.toFloat())
-        for (i in 1 until s.size) path.lineTo(s[i].x.toFloat(), s[i].y.toFloat())
+        fill(path, s)
         canvas.drawPath(path, inkPaint)
     }
 

@@ -91,13 +91,14 @@ object NewdaysOverlay {
                 if (first) main.post { start(context) }
             }
             is PosEvent.Removed -> {
-                var last = false
+                var removal = OverlaySessions.Removal.NOT_COUNTED
                 val actions = synchronized(this) {
-                    last = sessions.removed(e.id)
-                    if (last) router.reset() else router.sessionEnded()
+                    removal = sessions.removed(e.id)
+                    // An end of a session that was never counted (file transfer, ...) changes nothing.
+                    OverlaySessions.routerOnEnd(removal, router)
                 }
                 apply(actions)
-                if (last) main.post { end() }
+                if (removal == OverlaySessions.Removal.LAST) main.post { end() }
             }
             else -> {}
         }

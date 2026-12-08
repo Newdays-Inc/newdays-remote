@@ -117,6 +117,59 @@ class ControlStoreTest {
     }
 
     @Test
+    fun `Unavailable for good - 5 results over at least 24 h, across restarts, then moved aside (new password)`() {
+        val day = UnavailableStreak.MIN_SPAN_MS
+        var now = 1_765_000_000_000L
+        fun s() = ControlStore(file, box, { logs += it }, { a, b -> a.renameTo(b) }, {}, { now })
+        s().save(ControlState(p1, true, null))
+        box.mode = Opened.Unavailable
+        for (i in 1..4) { // 4 results, a fresh store (restart) each time, spread over more than a day
+            assertNull(s().load())
+            now += day / 2
+        }
+        assertTrue(file.exists())
+        assertEquals(ControlState.EMPTY, s().load()) // the 5th, 48 h after the first
+        assertTrue(bad.exists())
+        assertFalse(File(file.path + ".unavailable").exists())
+    }
+
+    @Test
+    fun `Unavailable escalation needs both the count and the 24 h span, and resets on success`() {
+        val day = UnavailableStreak.MIN_SPAN_MS
+        var now = 1_765_000_000_000L
+        fun s() = ControlStore(file, box, { logs += it }, { a, b -> a.renameTo(b) }, {}, { now })
+        s().save(ControlState(p1, true, null))
+        box.mode = Opened.Unavailable
+        repeat(20) { assertNull(s().load()) } // a burst: many results, no span
+        assertTrue(file.exists())
+        box.mode = null
+        assertEquals(p1, s().load()!!.active) // success resets the streak
+        assertFalse(File(file.path + ".unavailable").exists())
+        box.mode = Opened.Unavailable
+        repeat(4) { assertNull(s().load()) } // a new streak: 4 results at one time
+        now += day - 1
+        assertNull(s().load()) // the 5th, 1 ms short of 24 h after the first: still Unavailable
+        now += 1
+        assertEquals(ControlState.EMPTY, s().load())
+    }
+
+    @Test
+    fun `a changed store file or a clock step back restarts the streak`() {
+        val st = UnavailableStreak(File(dir.root, "streak"))
+        val day = UnavailableStreak.MIN_SPAN_MS
+        repeat(4) { assertFalse(st.record("a", 0L + it)) }
+        assertFalse(st.record("b", day * 3)) // another file content: count 1
+        repeat(3) { assertFalse(st.record("b", day * 3 + it)) }
+        assertTrue(st.record("b", day * 4)) // 5 results of "b" spanning exactly 24 h
+        assertFalse(st.record("b", 10L)) // clock stepped back: count 1 again
+        st.reset()
+        assertFalse(st.record("b", day * 9))
+        assertEquals(64, UnavailableStreak.fingerprint("x").length)
+        assertEquals(5, UnavailableStreak.MAX_RESULTS)
+        assertEquals(86_400_000L, UnavailableStreak.MIN_SPAN_MS)
+    }
+
+    @Test
     fun `corrupt or foreign JSON - moved aside, empty state`() {
         for (junk in listOf("{", "[]", "{\"schemaVersion\":2,\"active\":null,\"activeApplied\":false,\"rotation\":null}",
             "{\"schemaVersion\":1,\"active\":null,\"activeApplied\":false,\"rotation\":{\"id\":\"bad id\",\"phase\":\"prepared\",\"pending\":\"x\"}}",
@@ -172,6 +225,20 @@ class ControlStoreTest {
 
     /** Stands in for android.security.KeyStoreException (Keystore 2.0, API 33+; matched by simple name). */
     private class KeyStoreException : Exception("keystore daemon")
+
+    /** Android's KeyStoreException on API 33+ has isTransientFailure() (read by reflection). */
+    class Api33 {
+        class KeyStoreException(private val transient: Boolean) : Exception("keystore daemon") {
+            fun isTransientFailure(): Boolean = transient
+        }
+    }
+
+    @Test
+    fun `API 33 isTransientFailure decides when the Keystore cause offers it`() {
+        assertTrue(classify(java.security.InvalidKeyException("x", Api33.KeyStoreException(true))) === Opened.Unavailable)
+        assertTrue(classify(java.security.InvalidKeyException("x", Api33.KeyStoreException(false))) === Opened.Invalid)
+        assertTrue(classify(java.security.InvalidKeyException("x", RuntimeException(Api33.KeyStoreException(false)))) === Opened.Invalid)
+    }
 
     private fun classify(e: Throwable) = SealedValues.classify(e, PermanentlyInvalidated::class.java.name)
 

@@ -4,6 +4,8 @@
 // report/PendingReports: temp file + fsync + rename, then the directory fsynced.
 //  - A file that cannot be READ now (IOException) or a value the box cannot open NOW (Keystore busy, ...): the store is
 //    unavailable for this call (nothing cached, nothing written over it); the caller answers `busy` / `not_ready`.
+//    Escape hatch (wave 5.4): the same file Unavailable 5 times over at least 24 h (UnavailableStreak, counted across
+//    restarts) is treated as unusable, below.
 //  - A file that does not PARSE, or a value that can never be opened again (the Keystore key is gone, e.g. app data
 //    cleared, or the value was tampered with): moved aside (`.bad`) and an EMPTY state starts. The next service start
 //    then generates a new password and the updater reports it (s4.3 first-run path); an open rotation is forgotten
@@ -65,8 +67,11 @@ object SealedValues {
         is InvalidAlgorithmParameterException,
         is UnrecoverableKeyException,
         -> Opened.Invalid
-        is InvalidKeyException ->
-            if (isA(e, permanentlyInvalidated) || !causedByKeyStore(e)) Opened.Invalid else Opened.Unavailable
+        is InvalidKeyException -> {
+            val ks = if (isA(e, permanentlyInvalidated)) null else keyStoreCause(e)
+            // Not caused by the Keystore daemon, or the Keystore itself says the failure is permanent: Invalid.
+            if (ks == null || transientFailure(ks) == false) Opened.Invalid else Opened.Unavailable
+        }
         else -> Opened.Unavailable
     }
 
@@ -81,21 +86,86 @@ object SealedValues {
     }
 
     /**
-     * A cause of [e] is a KeyStoreException: java.security.KeyStoreException or Android's android.security
-     * .KeyStoreException (API 33+ public, thrown by Keystore 2.0), matched by simple name. Cycles are cut.
+     * The first cause of [e] that is a KeyStoreException: java.security.KeyStoreException or Android's
+     * android.security.KeyStoreException (API 33+ public, thrown by Keystore 2.0), matched by simple name; null when
+     * there is none. Cycles are cut.
      */
-    private fun causedByKeyStore(e: Throwable): Boolean {
+    private fun keyStoreCause(e: Throwable): Throwable? {
         val seen = HashSet<Throwable>()
         var c = e.cause
         while (c != null && seen.add(c)) {
             var k: Class<*>? = c.javaClass
             while (k != null) {
-                if (k.simpleName == "KeyStoreException") return true
+                if (k.simpleName == "KeyStoreException") return c
                 k = k.superclass
             }
             c = c.cause
         }
-        return false
+        return null
+    }
+
+    /**
+     * android.security.KeyStoreException.isTransientFailure() (API 33), by reflection: true/false when the Keystore
+     * says so, null when the method does not exist (java.security.KeyStoreException, older Android) or fails.
+     */
+    private fun transientFailure(ks: Throwable): Boolean? = try {
+        ks.javaClass.getMethod("isTransientFailure").invoke(ks) as? Boolean
+    } catch (e: Exception) { // NoSuchMethodException, IllegalAccessException, InvocationTargetException, ...
+        null
+    }
+}
+
+/**
+ * The escape hatch for an Unavailable that never heals (wave 5.4 review): consecutive Unavailable reads of the SAME store
+ * content, counted in a small plain-text file next to the store ("count firstMs fingerprint"; no secret: the
+ * fingerprint is a SHA-256 of the sealed file), so the count survives restarts. After [MAX_RESULTS] results spanning at
+ * least [MIN_SPAN_MS] the store is treated as unusable (moved aside, new password), instead of `busy`/`not_ready`
+ * forever. Any successful read, a changed file or a clock that stepped back starts over. Pure JVM (JUnit).
+ */
+class UnavailableStreak(private val file: File) {
+    /** One Unavailable read of the store content [fingerprint] at [nowMs] (wall clock). True: give up (Invalid). */
+    fun record(fingerprint: String, nowMs: Long): Boolean {
+        var count = 0
+        var first = nowMs
+        read()?.let { (c, f, fp) ->
+            if (fp == fingerprint && f <= nowMs) {
+                count = c
+                first = f
+            }
+        }
+        count++
+        try {
+            file.writeText("$count $first $fingerprint", Charsets.UTF_8)
+        } catch (e: IOException) {
+            // Not stored: the streak cannot grow past this process; the store stays Unavailable (as before).
+        }
+        return count >= MAX_RESULTS && nowMs - first >= MIN_SPAN_MS
+    }
+
+    /** A successful read (or the store was moved aside): start over. */
+    fun reset() {
+        if (file.exists()) file.delete()
+    }
+
+    private fun read(): Triple<Int, Long, String>? = try {
+        if (!file.exists()) null else {
+            val p = file.readText(Charsets.UTF_8).trim().split(' ')
+            if (p.size != 3) null else Triple(p[0].toInt(), p[1].toLong(), p[2])
+        }
+    } catch (e: IOException) {
+        null
+    } catch (e: NumberFormatException) {
+        null
+    }
+
+    companion object {
+        const val MAX_RESULTS = 5
+        const val MIN_SPAN_MS = 24L * 60 * 60 * 1000
+
+        /** Hex SHA-256 of the store text (identifies "the same sealed file"). */
+        fun fingerprint(text: String): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
     }
 }
 
@@ -105,6 +175,7 @@ class ControlStore(
     private val log: (String) -> Unit,
     private val rename: (from: File, to: File) -> Boolean = { from, to -> from.renameTo(to) },
     private val syncDir: (dir: File) -> Unit = {},
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : StateStore {
     companion object {
         const val SCHEMA_VERSION = 1
@@ -125,6 +196,7 @@ class ControlStore(
 
     private val tmp = File(file.path + ".tmp")
     private val bad = File(file.path + ".bad")
+    private val streak = UnavailableStreak(File(file.path + ".unavailable"))
     private val lock = Any()
     private var cached: ControlState? = null
 
@@ -170,10 +242,15 @@ class ControlStore(
             return null
         }
         return try {
-            parse(text)
+            parse(text).also { streak.reset() }
         } catch (e: NotNow) {
-            log("control store: Keystore unavailable now")
-            null
+            if (streak.record(UnavailableStreak.fingerprint(text), nowMs())) {
+                log("control store: Keystore unavailable ${UnavailableStreak.MAX_RESULTS} times over 24 h: treated as unusable")
+                moveAside("unavailable for good")
+            } else {
+                log("control store: Keystore unavailable now")
+                null
+            }
         } catch (e: JSONException) {
             moveAside(e.javaClass.simpleName)
         } catch (e: IllegalArgumentException) {
@@ -187,6 +264,7 @@ class ControlStore(
         if (bad.exists()) bad.delete()
         val moved = rename(file, bad)
         if (!moved) file.delete()
+        streak.reset()
         log("control store unusable ($why): moved aside=$moved, starting empty (new password at the next start)")
         return ControlState.EMPTY
     }

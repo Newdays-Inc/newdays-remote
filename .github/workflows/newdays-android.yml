@@ -877,6 +877,7 @@ jobs:
           grep -qF '"android.permission.RECORD_AUDIO"' <<<"$pos" && err "pos: RECORD_AUDIO declared (P11)"
           grep -qF '"android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"' <<<"$pos" && err "pos: FOREGROUND_SERVICE_MEDIA_PROJECTION declared (P2)"
           grep -qF '"android.permission.FOREGROUND_SERVICE_MICROPHONE"' <<<"$pos" && err "pos: FOREGROUND_SERVICE_MICROPHONE declared (P11)"
+          grep -qF '"android.permission.WRITE_SETTINGS"' <<<"$pos" && err "pos: WRITE_SETTINGS declared (dev-only show-taps probe, s6.4)"
           grep -qF '"android.permission.POST_NOTIFICATIONS"' <<<"$pos" || err "pos: POST_NOTIFICATIONS must stay declared (P4, granted by the profile)"
           grep -qF '"android.permission.SYSTEM_ALERT_WINDOW"' <<<"$pos" || err "pos: SYSTEM_ALERT_WINDOW must stay declared (chat window, overlay)"
           grep -qF '"android.intent.action.MY_PACKAGE_REPLACED"' <<<"$pos" || err "pos: no MY_PACKAGE_REPLACED start (s14.2)"

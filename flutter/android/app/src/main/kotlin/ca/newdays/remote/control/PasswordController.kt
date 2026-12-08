@@ -137,7 +137,9 @@ class PasswordController(
     @Synchronized
     fun status(): PasswordStatus? {
         val s = syncIfNeeded(loadExpired() ?: return null)
-        return PasswordStatus(s.passwordReady, s.rotation?.id, s.rotation?.phase)
+        // Ready only while the core holds it too (wave 5.4 review): a stored, applied password of a core that is not
+        // running (yet) cannot be used to log in.
+        return PasswordStatus(s.passwordReady && core.ready(), s.rotation?.id, s.rotation?.phase)
     }
 
     /**

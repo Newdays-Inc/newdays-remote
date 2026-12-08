@@ -23,8 +23,36 @@ class OverlaySessions {
         return ids.add(id) && wasEmpty
     }
 
-    /** A session ended. True when it was the last screen session: remove the overlay, clear ink, restore show-taps. */
-    fun removed(id: Int): Boolean = ids.remove(id) && ids.isEmpty()
+    /** What a session end means for the overlay. */
+    enum class Removal {
+        /** Not a counted session (file transfer, unauthorized, already ended): nothing to do. */
+        NOT_COUNTED,
+
+        /** A counted session ended, others remain: finish a stroke in progress, keep the overlay. */
+        OTHERS_REMAIN,
+
+        /** The last screen session ended: remove the overlay, clear ink, restore show-taps. */
+        LAST,
+    }
+
+    companion object {
+        /**
+         * What the router does for a session end: the last one resets it (cursor, pings, ink go), one of several
+         * finishes a stroke in progress, an uncounted one (file transfer, ...) touches nothing.
+         */
+        fun routerOnEnd(removal: Removal, router: MouseRouter): List<OverlayAction> = when (removal) {
+            Removal.LAST -> router.reset()
+            Removal.OTHERS_REMAIN -> router.sessionEnded()
+            Removal.NOT_COUNTED -> emptyList()
+        }
+    }
+
+    /** A session ended. */
+    fun removed(id: Int): Removal = when {
+        !ids.remove(id) -> Removal.NOT_COUNTED
+        ids.isEmpty() -> Removal.LAST
+        else -> Removal.OTHERS_REMAIN
+    }
 
     /** Every screen session ended (stop_capture) or the service stops. True when sessions were still counted. */
     fun allEnded(): Boolean {

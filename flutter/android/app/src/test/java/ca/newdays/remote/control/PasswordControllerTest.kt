@@ -103,8 +103,10 @@ class PasswordControllerTest {
         assertTrue(store.state.activeApplied)
         core.ready = false // e.g. a new process before FFI.startServer, or pos with failed locks
         assertError(C.ERR_NOT_READY, c.getPassword())
+        assertFalse(c.status()!!.passwordReady) // getStatus agrees
         core.ready = true
         assertEquals(p1, c.getPassword().password())
+        assertTrue(c.status()!!.passwordReady)
     }
 
     @Test

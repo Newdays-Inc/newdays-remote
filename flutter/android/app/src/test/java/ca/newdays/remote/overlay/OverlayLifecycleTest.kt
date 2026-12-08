@@ -2,6 +2,7 @@
 // Licence: AGPL-3.0.
 package ca.newdays.remote.overlay
 
+import ca.newdays.remote.overlay.OverlaySessions.Removal
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,11 +18,11 @@ class OverlayLifecycleTest {
         assertTrue(s.authorized(1, isFileTransfer = false))
         assertFalse(s.authorized(2, isFileTransfer = false))
         assertFalse(s.authorized(1, isFileTransfer = false)) // add_connection again for the same id
-        assertFalse(s.removed(1))
+        assertEquals(Removal.OTHERS_REMAIN, s.removed(1))
         assertTrue(s.active)
-        assertTrue(s.removed(2))
+        assertEquals(Removal.LAST, s.removed(2))
         assertFalse(s.active)
-        assertFalse(s.removed(2)) // a duplicate end
+        assertEquals(Removal.NOT_COUNTED, s.removed(2)) // a duplicate end
     }
 
     @Test
@@ -29,7 +30,26 @@ class OverlayLifecycleTest {
         val s = OverlaySessions()
         assertFalse(s.authorized(7, isFileTransfer = true))
         assertFalse(s.active)
-        assertFalse(s.removed(7))
+        assertEquals(Removal.NOT_COUNTED, s.removed(7))
+        // ... and their end during a screen session leaves that session's stroke and overlay alone
+        s.authorized(1, false)
+        s.authorized(8, isFileTransfer = true)
+        assertEquals(Removal.NOT_COUNTED, s.removed(8))
+        assertTrue(s.active)
+    }
+
+    @Test
+    fun `an uncounted session end leaves the stroke in progress alone, a counted one finishes it, the last resets`() {
+        val r = MouseRouter(24)
+        r.mouse(0, 0, 0, 1, 1919, 1079)
+        r.mouse(MouseRouter.RIGHT_DOWN, 0, 0, 1, 1919, 1079)
+        r.mouse(MouseRouter.RIGHT_MOVE, 100, 0, 1, 1919, 1079)
+        assertTrue(r.drawing)
+        assertTrue(OverlaySessions.routerOnEnd(Removal.NOT_COUNTED, r).isEmpty())
+        assertTrue(r.drawing) // a file-transfer session ending does not cut the stroke
+        assertEquals(listOf(OverlayAction.StrokeEnd), OverlaySessions.routerOnEnd(Removal.OTHERS_REMAIN, r))
+        assertFalse(r.drawing)
+        assertEquals(listOf(OverlayAction.Reset), OverlaySessions.routerOnEnd(Removal.LAST, r))
     }
 
     @Test
@@ -40,7 +60,7 @@ class OverlayLifecycleTest {
         s.authorized(2, false)
         assertTrue(s.allEnded())
         assertFalse(s.active)
-        assertFalse(s.removed(1)) // the late removal changes nothing
+        assertEquals(Removal.NOT_COUNTED, s.removed(1)) // the late removal changes nothing
         assertTrue(s.authorized(3, false)) // the next session shows it again
     }
 

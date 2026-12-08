@@ -258,8 +258,9 @@ Both flavors (spec PHASE5 s6; code `ca.newdays.remote.overlay`).
   (the 2026-12-08 device-verified injection is untouched). The right and middle buttons become the overlay tools and
   never reach the POS: a quick right click = a **ping** at the cursor (replaces the stock long press; hold the left
   button for a long press), a right-drag farther than 12 dp = **ink** (a smaller jitter still pings), a middle click
-  = **clear** all ink (replaces stock HOME/recents). A right-held move updates only the position (mask 0), so the next
-  left click lands where the cursor is.
+  = **clear** all ink (replaces stock HOME/recents). A right-held move (or one with only the middle or back button
+  held) updates only the position (mask 0), so the next left click lands where the cursor is. No ink while the left
+  button is held; no ping before the first move of a session.
 * **Overlay window** (`NewdaysOverlay`, one full-screen `OverlayView`): shown while at least one authorized screen
   session exists (upstream's `add_connection`), removed with its ink at the last session end (`newdays_remove_connection`,
   or `stop_capture` as a safety net) and with the service. Never touchable or focusable. Type
@@ -272,7 +273,9 @@ Both flavors (spec PHASE5 s6; code `ca.newdays.remote.overlay`).
   redrawn at most once per frame. The overlay is captured like any window, so the supporter sees it too.
 * **Show taps** (s6.4): at the first session `show_touches` is set to 1 and restored at the end. It is a hidden
   System setting, so Android is expected to refuse it (no prompt either way); logcat records `showTapsControl=false`
-  and the fallback is staging (`adb shell settings put system show_touches 1`, Phase 7).
+  and the fallback is staging (`adb shell settings put system show_touches 1`, Phase 7). dev declares
+  `WRITE_SETTINGS` so the probe can find out on the ROM (`adb shell appops set ca.newdays.fleet.remote WRITE_SETTINGS
+  allow`); pos does not.
 * Logcat: `adb logcat -s NewdaysOverlay` shows `pointer kind=1 mask=17` on every mask change (checklist row 8: the
   stock clients' masks on the wire), `overlay=app_overlay|accessibility_overlay|none` and `showTapsControl=...`; never
   a position or ink. getStatus `overlay` reports the window in use during a session, else the one the next would get.

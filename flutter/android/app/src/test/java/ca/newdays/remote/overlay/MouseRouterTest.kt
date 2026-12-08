@@ -84,10 +84,12 @@ class MouseRouterTest {
     }
 
     @Test
-    fun `row 1 - move with the middle or back button held moves the cursor and is forwarded unchanged`() {
-        forwarded(mouse(32, 1, 2), 32)
-        forwarded(mouse(64, 3, 4), 64)
+    fun `row 1 - move with only the middle or back button held moves the cursor and goes on as a position (mask 0)`() {
+        forwarded(mouse(32, 1, 2), 0) // the input paths ignore 32/64: mask 0 keeps their position current
+        forwarded(mouse(64, 3, 4), 0)
+        forwarded(mouse(32 or 64, 3, 4), 0)
         assertEquals(listOf(Cursor(3, 4)), mouse(64, 3, 4).actions)
+        forwarded(mouse(LEFT_MOVE or 32, 5, 6), LEFT_MOVE or 32) // left held: a drag stays as it is
     }
 
     @Test
@@ -303,9 +305,48 @@ class MouseRouterTest {
         mouse(MouseRouter.RIGHT_MOVE, 100, 0)
         assertEquals(listOf(Reset), r.reset())
         assertFalse(r.drawing)
-        // the right up of the old gesture (late) is only a ping now, never a stroke end
+        assertFalse(r.known)
+        assertEquals(0, r.x)
+        // a late right up of the old gesture is no stroke end, and no ping either: the position is unknown again
+        assertTrue(mouse(RIGHT_UP).actions.isEmpty())
         mouse(MouseRouter.RIGHT_DOWN)
-        assertEquals(listOf(Ping(100, 0)), mouse(RIGHT_UP).actions)
+        assertTrue(mouse(RIGHT_UP).actions.isEmpty())
+        mouse(0, 40, 50) // the next session's first move
+        mouse(MouseRouter.RIGHT_DOWN)
+        assertEquals(listOf(Ping(40, 50)), mouse(RIGHT_UP).actions)
+    }
+
+    @Test
+    fun `before the first move a right click pings nothing (buttons carry 0, 0)`() {
+        assertFalse(r.known)
+        consumed(mouse(MouseRouter.RIGHT_DOWN))
+        val up = mouse(RIGHT_UP)
+        consumed(up)
+        assertTrue(up.actions.isEmpty())
+    }
+
+    @Test
+    fun `a right press before the first move starts its gesture at the first move`() {
+        mouse(MouseRouter.RIGHT_DOWN)
+        assertEquals(listOf(Cursor(500, 500)), mouse(MouseRouter.RIGHT_MOVE, 500, 500).actions) // the start, no ink yet
+        val draw = mouse(MouseRouter.RIGHT_MOVE, 600, 500)
+        assertEquals(listOf(Cursor(600, 500), StrokeStart(500, 500), StrokePoint(600, 500)), draw.actions)
+    }
+
+    @Test
+    fun `no ink while the left button is held`() {
+        mouse(0, 0, 0)
+        mouse(MouseRouter.RIGHT_DOWN)
+        val both = MouseRouter.RIGHT_MOVE or LEFT_MOVE
+        val held = mouse(both, 200, 0)
+        consumed(held)
+        assertEquals(listOf(Cursor(200, 0)), held.actions) // beyond the threshold, but the finger is down
+        assertFalse(r.drawing)
+        // left released: the right drag draws again
+        assertTrue(mouse(MouseRouter.RIGHT_MOVE, 210, 0).actions.contains(StrokeStart(0, 0)))
+        // a stroke in progress pauses while the left is held
+        assertEquals(listOf(Cursor(220, 0)), mouse(both, 220, 0).actions)
+        assertEquals(listOf(Cursor(230, 0), StrokePoint(230, 0)), mouse(MouseRouter.RIGHT_MOVE, 230, 0).actions)
     }
 
     @Test
