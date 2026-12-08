@@ -100,6 +100,17 @@ class CapabilityPolicyTest {
         }
     }
 
+    // ---- capture scale
+
+    @Test
+    fun posNeverHalvesTheCaptureDevFollowsRust() {
+        // pos: capture and input stay at scale 1, so the supporter's coordinates are screen pixels (device test).
+        assertFalse(CapabilityPolicy.halfScale(pos = true, requested = true))
+        assertFalse(CapabilityPolicy.halfScale(pos = true, requested = false))
+        assertTrue(CapabilityPolicy.halfScale(pos = false, requested = true))
+        assertFalse(CapabilityPolicy.halfScale(pos = false, requested = false))
+    }
+
     // ---- constants
 
     @Test

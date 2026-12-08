@@ -233,6 +233,9 @@ jobs:
           after "$ms" '        when (name) {' \
             'ca.newdays.remote.PosEvents.EVT_REMOVE_CONNECTION -> ca.newdays.remote.input.NewdaysInput.releaseHeld() // NEWDAYS: input-session-end' \
             "a session end does not release the injected finger and keys"
+          need "$ms" 'val halfScale = ca.newdays.remote.CapabilityPolicy.halfScale(BuildConfig.NEWDAYS_POS, arg1.toBoolean()) // NEWDAYS' \
+            "pos may still halve the capture (input coordinates scaled twice)"
+          [ "$(grep -c 'val halfScale = ' "$ms" || true)" = 1 ] || err "MainService.kt: more than one halfScale assignment"
           # pos must let the session end through to that branch (its hook consumes chat only).
           need flutter/android/app/src/main/kotlin/ca/newdays/remote/PosEvents.kt 'fun isOurs(name: String): Boolean = name == EVT_CHAT' \
             "pos consumes the session end before MainService releases injected input"

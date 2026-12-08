@@ -100,6 +100,26 @@ class PointerMapperTest {
     }
 
     @Test
+    fun atScaleOneClientCoordinatesAreScreenPixels() {
+        // pos (no half scale): the D3 Pro's 1920 x 1080 screen, the client's coordinates land where they were clicked,
+        // corners included; nothing collapses to the bottom-right corner.
+        val p = PointerMapper()
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 960, 540)), p.m(LEFT_DOWN, 960, 540))
+        assertEquals(listOf(InjectOp.Touch(Phase.UP, 960, 540)), p.m(LEFT_UP, 960, 540))
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 0, 0)), p.m(LEFT_DOWN, 0, 0))
+        p.m(LEFT_UP, 0, 0)
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, maxX, maxY)), p.m(LEFT_DOWN, maxX, maxY))
+    }
+
+    @Test
+    fun fullSizeCoordinatesWithScaleTwoCollapseToTheCorner() {
+        // The device-test failure, pinned: 1920-space coordinates multiplied by a half-scale factor of 2 are clamped
+        // to the bottom-right corner. pos therefore never runs at scale 2 (CapabilityPolicy.halfScale).
+        val p = PointerMapper()
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, maxX, maxY)), p.m(LEFT_DOWN, 1200, 700, scale = 2))
+    }
+
+    @Test
     fun unknownScreenSizeOnlyClampsAtZero() {
         val p = PointerMapper()
         p.mouse(0, 5000, 4000, 1, 0, 0, 0L)

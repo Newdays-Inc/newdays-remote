@@ -58,6 +58,16 @@ object CapabilityPolicy {
      */
     const val MIRROR_FLAGS = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
 
+    /**
+     * Whether MainService may halve the capture size when Rust asks for it ("half_scale", software encoding). pos never
+     * does: capture and input stay at the real screen size, scale 1. Halving changes the coordinate space in the middle
+     * of a session (scale 1 -> 2 after the first frames), and on the D3 Pro the supporter's client kept the first,
+     * full-size display rect: it sent 1920x1080 coordinates that injection then multiplied by 2, so every click landed
+     * at the bottom-right corner (clamped) or on the status bar (wave 5.5 device test). At scale 1 the client's
+     * coordinates are screen pixels, whatever rect it holds. dev keeps upstream's behaviour.
+     */
+    fun halfScale(pos: Boolean, requested: Boolean): Boolean = requested && !pos
+
     /** s7.1: no non-black frame within 3 s counts as a mirror failure (dev falls back; see [mirrorFailsOn]). */
     const val MIRROR_CHECK_MS = 3_000L
 

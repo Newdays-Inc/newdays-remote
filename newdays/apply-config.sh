@@ -463,6 +463,10 @@ hook(MS, '                Log.d(logTag, "from rust:stop_capture")',
 # Every session end (Rust remove_connection, src/newdays.rs; both flavors): release that session's held finger/keys.
 hook(MS, '        when (name) {',
      '            ca.newdays.remote.PosEvents.EVT_REMOVE_CONNECTION -> ca.newdays.remote.input.NewdaysInput.releaseHeld() // NEWDAYS: input-session-end (lift a held finger and keys)')
+# pos keeps capture at the real screen size (scale 1): no mid-session coordinate change between Rust, the supporter's
+# client and injection (CapabilityPolicy.halfScale; wave 5.5 device test: clicks landed scaled twice).
+replace_line(MS, '                val halfScale = arg1.toBoolean()',
+             '                val halfScale = ca.newdays.remote.CapabilityPolicy.halfScale(BuildConfig.NEWDAYS_POS, arg1.toBoolean()) // NEWDAYS: pos-full-scale (capture and input at scale 1 in pos)')
 hook(MS, '        super.onDestroy()',
      '        ca.newdays.remote.capture.NewdaysCapture.release() // NEWDAYS: capture-release (free the mirror with the service)')
 replace_line(MS, '                    InputService.ctx?.onTouchInput(mask, x, y)',

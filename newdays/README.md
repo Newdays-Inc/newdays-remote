@@ -144,7 +144,8 @@ picks the path per session:
   `startCapture`), pauses when the last one ends (`stopCapture`, from Rust's `stop_capture`: the display loses its
   surface) and is freed 30 s later; a reconnect within 30 s resumes it and re-sends the newest frame, so a still
   screen shows at once. Rotation and half-scale changes restart it at the new size (upstream's
-  `updateScreenInfo`). First-frame check: no non-black frame within 3 s makes dev fall back to MediaProjection; pos
+  `updateScreenInfo`). pos always captures at the real screen size (no half scale), so the supporter's
+  coordinates are screen pixels. First-frame check: no non-black frame within 3 s makes dev fall back to MediaProjection; pos
   keeps the mirror (a dark or off screen is not a failure, and pos has nothing to fall back to).
 * **Input** (`ca.newdays.remote.input`): `InjectInputSink` maps upstream's pointer and key events (same masks and
   behaviour as upstream's accessibility `InputService`: left click/drag = touch, right click = long press, back,

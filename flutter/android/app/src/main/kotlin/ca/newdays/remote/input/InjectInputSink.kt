@@ -11,6 +11,7 @@ package ca.newdays.remote.input
 import android.app.Instrumentation
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -42,6 +43,11 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         val maxX = SCREEN_INFO.width * scale - 1
         val maxY = SCREEN_INFO.height * scale - 1
         val now = SystemClock.uptimeMillis()
+        // TEMPORARY diagnostics (wave 5.5 device test; gate or remove before merge). Coordinates only, never text.
+        if (DIAG) {
+            Log.i(TAG, "pointer kind=$kind mask=$mask raw=$x,$y scale=$scale max=$maxX,$maxY " +
+                "screenInfo=${SCREEN_INFO.width}x${SCREEN_INFO.height}@${SCREEN_INFO.dpi}")
+        }
         handler.post {
             val ops = if (kind == 0) mapper.touch(mask, x, y, scale, maxX, maxY) else mapper.mouse(mask, x, y, scale, maxX, maxY, now)
             perform(ops)
@@ -63,6 +69,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
                 val t = SystemClock.uptimeMillis()
                 val ev = MotionEvent.obtain(t, t, MotionEvent.ACTION_HOVER_MOVE, -1f, -1f, 0)
                 ev.source = InputDevice.SOURCE_MOUSE
+                if (DIAG) Log.i(TAG, "self-test hover (sdk=${Build.VERSION.SDK_INT})")
                 try { instrumentation.sendPointerSync(ev) } finally { ev.recycle() }
             }
         }
@@ -86,7 +93,10 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
                 is InjectOp.Touch -> touch(op.phase, op.x, op.y)
                 is InjectOp.Swipe -> swipe(op.x, op.fromY, op.toY)
                 is InjectOp.LongPress -> longPress(op.x, op.y)
-                is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) inject { instrumentation.sendKeyDownUpSync(op.keyCode) }
+                is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) {
+                    if (DIAG) Log.i(TAG, "inject key down+up code=${op.keyCode}") // BACK, HOME or RECENTS only
+                    inject { instrumentation.sendKeyDownUpSync(op.keyCode) }
+                }
             }
         }
     }
@@ -123,8 +133,20 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private fun motion(down: Long, time: Long, action: Int, x: Int, y: Int) {
         if (refused) return
         inject {
-            val ev = MotionEvent.obtain(down, time, action, x.toFloat(), y.toFloat(), 0)
-            ev.source = InputDevice.SOURCE_TOUCHSCREEN
+            // One finger (tool type FINGER, pressure and size 1) on the touchscreen, as a real touch: some views
+            // ignore events of an unknown tool type.
+            val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+            val coords = MotionEvent.PointerCoords().apply {
+                this.x = x.toFloat(); this.y = y.toFloat(); pressure = 1f; size = 1f
+            }
+            val ev = MotionEvent.obtain(
+                down, time, action, 1, arrayOf(props), arrayOf(coords),
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            if (DIAG) {
+                Log.i(TAG, "inject motion ${MotionEvent.actionToString(action)} at=$x,$y down=$down time=$time " +
+                    "source=0x${Integer.toHexString(ev.source)}")
+            }
             try { instrumentation.sendPointerSync(ev) } finally { ev.recycle() }
         }
     }
@@ -185,6 +207,8 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private fun sendKey(ev: KeyEvent) {
         if (refused) return
         var sent = false
+        // Action and key code only, and no code for printing keys: what was typed is never logged.
+        if (DIAG) Log.i(TAG, "inject key action=${ev.action} code=${if (ev.isPrintingKey) "printable" else ev.keyCode}")
         inject {
             instrumentation.sendKeySync(ev)
             sent = true
@@ -202,7 +226,8 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
             Log.w(TAG, "injection refused (INJECT_EVENTS not granted)")
             onRefused()
         } catch (e: RuntimeException) {
-            Log.w(TAG, "injection failed: ${e.javaClass.simpleName}")
+            // The message carries no input content (it names the event type or the target window's uid).
+            Log.w(TAG, "injection failed: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -216,6 +241,9 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
 
     companion object {
         private const val TAG = "NewdaysInput"
+
+        /** TEMPORARY: per-event diagnostics for the wave 5.5 device test (coordinates and key codes only). */
+        private const val DIAG = true
         private const val SWIPE_STEPS = 5
         private const val SWIPE_MS = WHEEL_DURATION // upstream wheel gesture length
     }
