@@ -56,7 +56,18 @@ sealed class Handoff {
     data class Permanent(val reason: String) : Handoff()
 
     /** Not installed, wrong package or signer, a throw, `busy`, `outbox_full`, `apiVersion < 1`: keep and retry. */
-    data class Unavailable(val reason: String) : Handoff()
+    data class Unavailable(val reason: String) : Handoff() {
+        /**
+         * True for an answer about THIS report that the contract does not define (a reply without a valid status or
+         * error, or no reply): a retry run keeps it and goes on. False for bridge-level failures (no pin, not
+         * installed, wrong package or signer, a throw, busy, outbox_full, apiVersion): the run stops.
+         */
+        val perReport: Boolean get() = reason in PER_REPORT
+
+        companion object {
+            val PER_REPORT = setOf("bad_status", "unknown_error", "bad_reply", "no_reply")
+        }
+    }
 }
 
 /** The reply rules (s6.5): every reply has `apiVersion: Int` and `ok: Boolean`; `error: String` when not ok. */

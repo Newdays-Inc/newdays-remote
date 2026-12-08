@@ -302,9 +302,16 @@ jobs:
           need flutter/android/app/src/pos/AndroidManifest.xml '<package android:name="ca.newdays.fleet.updater" />' "pos: updater not in <queries>"
           need flutter/android/app/src/dev/AndroidManifest.xml '<package android:name="ca.newdays.fleet.remote.harness" />' "dev: harness not in <queries>"
           # Privacy (s14.4): the report code never logs the message text (it logs reportId, outcome, class names).
+          # HEURISTIC greps, not a proof (review is the real check): (1) only NewdaysReports.kt may touch android.util.Log
+          # (every other class gets a `log` lambda from it), and nothing prints to stdout/stderr; (2) no `log(` call
+          # whose arguments mention message/text/cleaned (exception class names are allowed).
           rp=flutter/android/app/src/main/kotlin/ca/newdays/remote/report
           [ -d "$rp" ] || err "report code missing: $rp"
-          set +e; rp_hits="$(grep -rnE 'log\(.*(message|text|cleaned)[^A-Za-z]' "$rp" | grep -v 'javaClass.simpleName')"; set -e
+          set +e
+          rp_log="$(grep -rlE '(^|[^A-Za-z_.])Log\.|android\.util\.Log|println\(|System\.(out|err)|printStackTrace' "$rp" | grep -v '/NewdaysReports\.kt$')"
+          rp_hits="$(grep -rnE 'log\(.*(message|text|cleaned)[^A-Za-z]' "$rp" | grep -v 'javaClass.simpleName')"
+          set -e
+          [ -z "$rp_log" ] || err "report code logs outside NewdaysReports.kt (s14.4 privacy): $rp_log"
           [ -z "$rp_hits" ] || err "report code may log the message text (s14.4): $rp_hits"
           # pos manifest overlay (committed file; the built APK is checked again in the android job).
           pm=flutter/android/app/src/pos/AndroidManifest.xml

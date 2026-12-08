@@ -9,7 +9,6 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
-import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
 
@@ -22,8 +21,9 @@ class FakeIssueProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
-        val callers = context!!.packageManager.getPackagesForUid(Binder.getCallingUid())?.toList().orEmpty()
-        if (REMOTE_PACKAGE !in callers) throw SecurityException("caller not allowed")
+        // getCallingPackage: the caller's package as the system verified it against the calling uid (no <queries>
+        // needed, unlike looking the uid up in the PackageManager).
+        if (callingPackage != REMOTE_PACKAGE) throw SecurityException("caller not allowed")
         val mode = outbox.mode
         if (mode == Mode.THROW) throw SecurityException("harness mode: throw")
         val now = SystemClock.elapsedRealtime()

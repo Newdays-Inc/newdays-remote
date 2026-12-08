@@ -105,9 +105,13 @@ class RetryTriggersTest {
         val updater = FakeUpdater()
         val inFlight = AtomicInteger()
         val maxInFlight = AtomicInteger()
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
         updater.onSubmit = {
             maxInFlight.accumulateAndGet(inFlight.incrementAndGet()) { a, b -> maxOf(a, b) }
-            Thread.sleep(20)
+            inside.countDown()
+            // The first hand-off holds until every other trigger has had its chance to run.
+            release.await(5, TimeUnit.SECONDS)
             inFlight.decrementAndGet()
         }
         val sender = ReportSender(
@@ -122,8 +126,10 @@ class RetryTriggersTest {
         t.onServiceStart()
         t.onScreenOpened()
         start.countDown()
-        Thread.sleep(50)
+        assertTrue(inside.await(5, TimeUnit.SECONDS)) // a hand-off is running now
         t.trigger("timer")
+        t.trigger("screen opened again")
+        release.countDown()
         pool.shutdown()
         assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
         // A trigger that found a hand-off running was skipped; the one running handed off every report.

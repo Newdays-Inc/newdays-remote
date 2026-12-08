@@ -8,6 +8,9 @@ package ca.newdays.remote.report
 
 import android.content.Context
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import ca.newdays.remote.NewdaysNative
 import com.carriez.flutter_hbb.BuildConfig
@@ -28,6 +31,9 @@ object NewdaysReports {
     const val SHOWN_SAVED = "saved"
     const val SHOWN_INVALID = "invalid"
 
+    /** Nothing stored and nothing handed off (the screen keeps the text, Send stays enabled). Never "saved". */
+    const val SHOWN_FAILED = "failed"
+
     private val log: (String) -> Unit = { Log.i(TAG, it) }
 
     // Retries run here, one after another (the sender is single-flight as well).
@@ -44,7 +50,7 @@ object NewdaysReports {
     private fun build(app: Context): Parts {
         val pin = BuildConfig.OWN_CERT_SHA256
         if (IssueBridge.parsePin(pin) == null) log("no certificate pin in this build: reports stay pending")
-        val store = PendingReports(File(app.filesDir, STORE_FILE), log)
+        val store = PendingReports(File(app.filesDir, STORE_FILE), log, syncDir = ::syncDir)
         val bridge = IssueBridge(AndroidProviderAccess(app), BuildConfig.ISSUE_AUTHORITY, BuildConfig.ISSUE_PACKAGE, pin, log)
         val sender = ReportSender(store, bridge, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }, log)
         val triggers = RetryTriggers({ worker.execute(it) }, { sender.retryPending() }, ExecutorTimer(), log)
@@ -61,8 +67,10 @@ object NewdaysReports {
     fun onScreenOpened(context: Context) = guarded { parts(context).triggers.onScreenOpened() }
 
     /**
-     * Send (s14.4 steps 1-6) on its own thread; [done] receives "sent", "saved" or, if the text does not pass
-     * ReportText (the screen keeps Send disabled then), "invalid". Never an error: any failure shows "saved".
+     * Send (s14.4 steps 1-6) on its own thread; [done] receives "sent", "saved", "invalid" (the text does not pass
+     * ReportText; the screen keeps Send disabled then) or "failed" (nothing stored and nothing handed off, e.g. a
+     * failure before the write-ahead). "saved" only once the report is stored (file or in-memory copy) or dropped by a
+     * permanent answer (s14.4).
      */
     fun send(context: Context, text: String, done: (String) -> Unit) {
         val app = context.applicationContext
@@ -70,15 +78,16 @@ object NewdaysReports {
             val shown = try {
                 sendNow(app, text)
             } catch (e: Exception) {
+                // ReportSender catches everything after the write-ahead, so this is before it: nothing stored.
                 log("report send failed: ${e.javaClass.simpleName}")
-                SHOWN_SAVED
+                SHOWN_FAILED
             }
             done(shown)
         }, "newdays-report-send").start()
     }
 
     private fun sendNow(app: Context, text: String): String {
-        val cleaned = ReportText.clean(text)
+        val cleaned = ReportText.check(text)
         if (!cleaned.accepted) return SHOWN_INVALID
         val report = PendingReport(
             reportId = UUID.randomUUID().toString(), // random, lowercase UUID v4
@@ -89,6 +98,7 @@ object NewdaysReports {
         return when (parts(app).sender.send(report)) {
             ReportSender.Shown.SENT -> SHOWN_SENT
             ReportSender.Shown.SAVED -> SHOWN_SAVED
+            ReportSender.Shown.NOT_SAVED -> SHOWN_FAILED
         }
     }
 
@@ -98,6 +108,20 @@ object NewdaysReports {
     } catch (e: LinkageError) { // UnsatisfiedLinkError, ExceptionInInitializerError
         log("getMyId missing in librustdesk.so")
         null
+    }
+
+    /** fsync the store's directory after a rename (the rename itself durable). Best effort: a failure is logged. */
+    private fun syncDir(dir: File) {
+        try {
+            val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
+            try {
+                Os.fsync(fd)
+            } finally {
+                Os.close(fd)
+            }
+        } catch (e: ErrnoException) {
+            log("pending store: directory fsync failed: ${e.javaClass.simpleName}")
+        }
     }
 
     private inline fun guarded(block: () -> Unit) {

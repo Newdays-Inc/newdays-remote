@@ -13,6 +13,13 @@ object ReportText {
     /** At most this many lines after cleaning (lines = 1 + the number of LF). */
     const val MAX_LINES = 50
 
+    /**
+     * Raw input longer than this (UTF-16 code units) is `reject:too_long` without being cleaned (a paste of megabytes
+     * must not cost a full cleaning pass on every keystroke). Far above anything cleaning could bring under
+     * [MAX_LENGTH] in practice; not part of Appendix A, which has no raw-input limit.
+     */
+    const val MAX_RAW_INPUT = 100_000
+
     /** Appendix A step 8 results, in the order they are checked; [wire] is the golden table's spelling. */
     enum class Check(val wire: String) {
         ACCEPT("accept"),
@@ -30,6 +37,11 @@ object ReportText {
 
         val accepted: Boolean get() = check == Check.ACCEPT
     }
+
+    /** [clean], except raw input over [MAX_RAW_INPUT] is `reject:too_long` at once (cleaned text empty). Used by the
+     * platform channel and Send. */
+    fun check(input: String): Result =
+        if (input.length > MAX_RAW_INPUT) Result("", Check.TOO_LONG) else clean(input)
 
     /**
      * Appendix A, steps in this order: (1) remove unpaired surrogates; (2) CR LF -> LF in one left-to-right pass, then
@@ -107,5 +119,5 @@ object ReportText {
     }
 
     private fun isTrim(c: Char): Boolean =
-        c == '\n' || c == '‍' || Character.getType(c) == Character.SPACE_SEPARATOR.toInt()
+        c == '\n' || c == '\u200D' || Character.getType(c) == Character.SPACE_SEPARATOR.toInt()
 }

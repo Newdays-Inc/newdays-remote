@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class IssueBridgeTest {
     private val logs = mutableListOf<String>()
@@ -175,5 +176,42 @@ class IssueBridgeTest {
         assertNull(IssueContract.rustdeskIdOrNull("a b"))
         assertNull(IssueContract.rustdeskIdOrNull("x".repeat(33)))
         assertNull(IssueContract.rustdeskIdOrNull(null))
+    }
+
+    @Test
+    fun `parsePin known answer`() {
+        val hex = (0 until 32).joinToString("") { "%02x".format(it) }
+        assertTrue(ByteArray(32) { it.toByte() }.contentEquals(IssueBridge.parsePin(hex)))
+        assertTrue(ByteArray(32) { 0xAB.toByte() }.contentEquals(IssueBridge.parsePin("AB".repeat(32))))
+        assertTrue(ByteArray(32) { 0xFF.toByte() }.contentEquals(IssueBridge.parsePin("fF".repeat(32))))
+        assertNull(IssueBridge.parsePin("0".repeat(63)))
+        assertNull(IssueBridge.parsePin("g".repeat(64)))
+        assertNull(IssueBridge.parsePin(" " + "0".repeat(63)))
+    }
+
+    @Test
+    fun `contract names match apply-config, both manifests and the harness`() {
+        // The tests run in flutter/android/app (Gradle); walk up to the repository root.
+        var root: File? = File("").absoluteFile
+        while (root != null && !File(root, "newdays/apply-config.sh").isFile) root = root.parentFile
+        assertTrue("repository root not found from ${File("").absolutePath}", root != null)
+        fun read(path: String) = File(root, path).readText()
+        val apply = read("newdays/apply-config.sh")
+        assertTrue(apply.contains(
+            "UPDATER_AUTHORITY, UPDATER_PACKAGE = \"${IssueContract.UPDATER_AUTHORITY}\", \"${IssueContract.UPDATER_PACKAGE}\""))
+        assertTrue(apply.contains(
+            "HARNESS_AUTHORITY, HARNESS_PACKAGE = \"${IssueContract.HARNESS_AUTHORITY}\", \"${IssueContract.HARNESS_PACKAGE}\""))
+        for (flavor in listOf("pos", "dev")) {
+            val m = read("flutter/android/app/src/$flavor/AndroidManifest.xml")
+            assertTrue(flavor, m.contains("<uses-permission android:name=\"${IssueContract.PERMISSION}\" />"))
+        }
+        assertTrue(read("flutter/android/app/src/pos/AndroidManifest.xml")
+            .contains("<package android:name=\"${IssueContract.UPDATER_PACKAGE}\" />"))
+        assertTrue(read("flutter/android/app/src/dev/AndroidManifest.xml")
+            .contains("<package android:name=\"${IssueContract.HARNESS_PACKAGE}\" />"))
+        val harness = read("newdays/harness/app/src/main/AndroidManifest.xml")
+        assertTrue(harness.contains("android:authorities=\"${IssueContract.HARNESS_AUTHORITY}\""))
+        assertTrue(harness.contains("android:name=\"${IssueContract.PERMISSION}\""))
+        assertTrue(read("newdays/harness/app/build.gradle").contains("applicationId \"${IssueContract.HARNESS_PACKAGE}\""))
     }
 }

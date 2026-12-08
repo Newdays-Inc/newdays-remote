@@ -126,7 +126,7 @@ class PendingReportsTest {
 
     @Test
     fun `file holds UTF-8, non-ASCII round-trips`() {
-        val text = "café 中 😀 ‍"
+        val text = "café 中 😀 \u200D"
         store().add(report("a", text))
         assertEquals(text, store().all().single().message)
     }
@@ -142,5 +142,45 @@ class PendingReportsTest {
     @Test
     fun `toString never shows the text`() {
         assertFalse(report("a", "secret").toString().contains("secret"))
+    }
+
+    @Test
+    fun `a file that cannot be read now is kept, not cached, and read again next time`() {
+        // A directory in the file's place: exists, but reading it is an IOException (not a parse error).
+        file.mkdirs()
+        val s = store()
+        assertEquals(emptyList<PendingReport>(), s.all())
+        assertFalse(s.contains("a"))
+        assertFalse(s.add(report("a"))) // nothing written over it
+        assertFalse(s.contains("a")) // not even in memory
+        assertFalse(s.remove("a"))
+        assertTrue(file.isDirectory)
+        assertFalse(File(file.path + ".bad").exists())
+        assertTrue(logs.any { it.startsWith("pending store not readable now") })
+        // Readable again: the same instance reads it (the empty answer was not cached).
+        file.delete()
+        store().add(report("b"))
+        assertEquals(listOf("b"), s.all().map { it.reportId })
+    }
+
+    @Test
+    fun `only parse errors move the file aside`() {
+        file.writeText("{\"schemaVersion\":1,\"reports\":[]}")
+        assertEquals(emptyList<PendingReport>(), store().all())
+        assertTrue(file.exists())
+        assertFalse(File(file.path + ".bad").exists())
+    }
+
+    @Test
+    fun `the directory is synced after every rename, not when the rename fails`() {
+        val synced = mutableListOf<File>()
+        val s = PendingReports(file, { logs += it }, { a, b -> a.renameTo(b) }) { synced += it }
+        s.add(report("a"))
+        s.remove("a")
+        assertEquals(listOf(dir.root, dir.root), synced.map { it.absoluteFile })
+        val failing = PendingReports(file, { logs += it }, { _, _ -> false }) { synced += it }
+        assertFalse(failing.add(report("b")))
+        assertTrue(failing.contains("b")) // the in-memory copy
+        assertEquals(2, synced.size)
     }
 }

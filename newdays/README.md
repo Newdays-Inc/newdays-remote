@@ -75,8 +75,9 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
 
 One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, two APKs per build:
 
-* **dev** (`newdays-remote-DEV-...apk`): today's behaviour, the stock Share screen described above. For the
-  workbench.
+* **dev** (`newdays-remote-DEV-...apk`): today's behaviour, the stock Share screen described above, plus (wave 5.9)
+  a "Report an issue" link under the licence notice that opens the report screen (handed to the test harness). For
+  the workbench.
 * **pos** (`newdays-remote-POS-...apk`): **Newdays Support**, the app merchants see. Launcher icon "Newdays Support";
   one screen (logo, "Need help? Tell us what is wrong.", a "Report an issue" button (wave 5.9, below),
   and the AGPL line); no ID, password, start/stop or toggles. **Zero prompts**: no anti-scam warning, no folder picker,
@@ -184,9 +185,15 @@ data shown, no prompt. After Send it shows "Sent" or "Saved, will send when onli
   (`BuildConfig.OWN_CERT_SHA256`, from `NEWDAYS_OWN_CERT_SHA256` at apply-config time; empty = every hand-off fails
   closed and reports stay saved). `queued`/`sent` removes it from the file and polls `getIssueStatus` for up to
   10 s ("Sent" when it turns `sent`); `rejected`/`bad_argument` drops it ("Saved", logged by reportId only);
-  anything else (not installed, wrong package or signer, exception, `busy`, `outbox_full`, apiVersion < 1) keeps it.
-* Pending reports are retried oldest first at service start, every 15 min while the service runs, when the Support
-  screen opens or comes back to the front, and when the report screen opens (dev); one retry at a time.
+  anything else (not installed, wrong package or signer, exception, `busy`, `outbox_full`, apiVersion < 1, or an
+  answer outside the contract) keeps it. "Saved" is never shown for a report that is stored nowhere: if neither the
+  file nor the in-memory copy holds it and it was not handed off, or the channel call fails, the form stays with the
+  text and Send enabled. A file that cannot be read right now is left alone and read again next time (only a file
+  that does not parse goes to `.bad`). Raw input over 100 000 UTF-16 units is refused as too long without cleaning.
+* Pending reports are retried oldest first at service start, every 15 min while the service runs (a
+  ScheduledExecutorService in the process), when the Support screen opens or comes back to the front, and when the
+  report screen opens (dev); one retry at a time. A run stops when the updater is unreachable (bridge-level
+  failure) and goes on past a report the updater answered outside the contract.
 * Logs (`adb logcat -s NewdaysReport`) show reportId, outcome and exception class names, never the text.
 * **Test harness** (`newdays/harness`, dev only): a small app with a fake issue provider. Modes: queued then sent
   after 3 s, sent, queued, rejected, bad_argument, busy, outbox_full, apiVersion 0, throw. Built and signed with the

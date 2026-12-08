@@ -1,13 +1,16 @@
 // NEWDAYS: reports not yet handed to the updater (spec PHASE5 s14.4 step 2 and "Pending hand-offs"). One app-private
 // JSON file (filesDir; the app has allowBackup=false), written atomically: temp file + fsync + rename, so a kill at any
-// moment leaves either the old or the new file, never a torn one. An unreadable file is moved aside (`.bad`) and a fresh
-// store starts. At most CAP reports, oldest first; a report over the cap drops the oldest (logged without the text).
+// moment leaves either the old or the new file, never a torn one; then the directory is fsynced ([syncDir], the app:
+// android.system.Os). A file that does not PARSE (JSON, schema, a field) is moved aside (`.bad`) and a fresh store
+// starts; a file that cannot be READ now (IOException) is left alone: the store is unavailable for this call (nothing
+// cached, nothing written over it) and the next call reads again. At most CAP reports, oldest first; a report over the cap drops the oldest (logged without the text).
 // Pure Kotlin + java.io + org.json (on the device: the platform's; JVM tests: the org.json artifact). The message text
 // is never logged.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.report
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -29,6 +32,8 @@ class PendingReports(
     private val log: (String) -> Unit,
     /** Replaces [file] by the temp file. Must be atomic (POSIX rename); injectable so tests can simulate a kill. */
     private val rename: (from: File, to: File) -> Boolean = { from, to -> from.renameTo(to) },
+    /** Makes the rename durable (fsync of the directory). Pure JVM cannot open a directory: no-op by default. */
+    private val syncDir: (dir: File) -> Unit = {},
 ) {
     companion object {
         const val CAP = 20
@@ -46,14 +51,15 @@ class PendingReports(
     private val lock = Any()
     private var reports: MutableList<PendingReport>? = null
 
-    /** Oldest first. */
-    fun all(): List<PendingReport> = synchronized(lock) { loaded().toList() }
+    /** Oldest first. Empty while the file cannot be read (retried on the next call). */
+    fun all(): List<PendingReport> = synchronized(lock) { loaded()?.toList() ?: emptyList() }
 
-    fun contains(reportId: String): Boolean = synchronized(lock) { loaded().any { it.reportId == reportId } }
+    fun contains(reportId: String): Boolean = synchronized(lock) { loaded()?.any { it.reportId == reportId } ?: false }
 
     /**
      * Write-ahead (s14.4 step 2): store [report] before any hand-off. Returns false when the file could not be written
-     * (the report then lives only in memory until the process ends) or the reportId is not valid (never stored: one
+     * (the report then lives only in memory until the process ends: [contains] is true), the file cannot be read now
+     * (not stored at all: writing would replace the reports in it) or the reportId is not valid (never stored: one
      * bad entry would make the whole file unreadable). The same reportId again changes nothing.
      */
     fun add(report: PendingReport): Boolean = synchronized(lock) {
@@ -61,7 +67,7 @@ class PendingReports(
             log("pending report refused: invalid reportId")
             return false
         }
-        val list = loaded()
+        val list = loaded() ?: return false
         if (list.any { it.reportId == report.reportId }) return true
         list.add(report)
         while (list.size > CAP) {
@@ -73,25 +79,35 @@ class PendingReports(
 
     /** Deletes the pending copy (after `ok`, or a permanent answer). False when the file could not be written. */
     fun remove(reportId: String): Boolean = synchronized(lock) {
-        val list = loaded()
+        val list = loaded() ?: return false
         if (!list.removeAll { it.reportId == reportId }) return true
         save(list)
     }
 
-    private fun loaded(): MutableList<PendingReport> {
+    /** The reports (cached after the first good read), or null when the file cannot be read now (not cached). */
+    private fun loaded(): MutableList<PendingReport>? {
         reports?.let { return it }
-        val list = read()
+        val list = read() ?: return null
         reports = list
         return list
     }
 
-    private fun read(): MutableList<PendingReport> {
+    private fun read(): MutableList<PendingReport>? {
         // A temp file left by a kill before its rename is never read: the real file is the last complete write.
         if (tmp.exists() && !tmp.delete()) log("pending store: stale temp file not deleted")
         if (!file.exists()) return mutableListOf()
+        val text = try {
+            file.readText(Charsets.UTF_8)
+        } catch (e: IOException) {
+            log("pending store not readable now (${e.javaClass.simpleName}): kept, read again next time")
+            return null
+        }
         return try {
-            parse(file.readText(Charsets.UTF_8))
-        } catch (e: Exception) { // IOException, JSONException, IllegalArgumentException
+            parse(text)
+        } catch (e: JSONException) {
+            moveAside(e)
+            mutableListOf()
+        } catch (e: IllegalArgumentException) {
             moveAside(e)
             mutableListOf()
         }
@@ -146,8 +162,9 @@ class PendingReports(
                 out.fd.sync()
             }
             if (!rename(tmp, file)) throw IOException("rename")
+            file.parentFile?.let(syncDir)
             true
-        } catch (e: IOException) {
+        } catch (e: Exception) { // IOException; anything else is reported the same way (add then keeps the memory copy)
             log("pending store not written: ${e.javaClass.simpleName}")
             false
         }

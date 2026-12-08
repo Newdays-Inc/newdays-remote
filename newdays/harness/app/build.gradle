@@ -1,7 +1,7 @@
 // NEWDAYS: the dev test harness app ca.newdays.fleet.remote.harness (spec PHASE5 s4.6, wave 5.9). dev only, signed
 // with the same dev key as the dev builds (CI: flutter/android/key.properties, written by the android job). It stands
 // in for the updater's issue provider (PHASE4 s6.5) until updater wave 4.11 exists; wave 5.3 adds the control client.
-// No dependencies besides the Kotlin standard library.
+// No dependencies besides the Kotlin standard library. Licence: AGPL-3.0, as the rest of this repository.
 plugins {
     id "com.android.application"
     id "org.jetbrains.kotlin.android"

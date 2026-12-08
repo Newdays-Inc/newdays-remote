@@ -9,7 +9,7 @@
 import 'package:flutter/material.dart';
 
 import 'report_api.dart';
-import 'support_screen.dart' show ReportIssueButton;
+import 'primary_button.dart';
 import 'theme.dart';
 
 /// Placeholder copy (spec s14.4, open question 2).
@@ -39,12 +39,18 @@ class _ReportScreenState extends State<ReportScreen> {
   final _controller = TextEditingController();
   final _focus = FocusNode();
 
-  /// The last value ReportText accepted within the limits (an edit past them is reverted to it).
+  /// The newest value ReportText found within the limits (an edit past them is reverted to it), its check and the
+  /// sequence number of that check. Updated by every within-limits answer newer than it, even one that is no longer
+  /// current (typing ran ahead of the channel): so a refused edit falls back to the last good text, not an older one.
   TextEditingValue _accepted = TextEditingValue.empty;
+  TextCheck? _acceptedCheck;
+  int _acceptedSeq = 0;
 
   /// The check of [_checkedText]; Send needs it to be the current text.
   TextCheck? _check;
   String? _checkedText;
+
+  /// Numbers every text change; an answer for an older number than [_seq] is stale (it never sets the counter/Send).
   int _seq = 0;
 
   bool _sending = false;
@@ -68,18 +74,31 @@ class _ReportScreenState extends State<ReportScreen> {
   Future<void> _onChanged() async {
     final value = _controller.value;
     if (value.text == _accepted.text) {
-      _accepted = value; // selection or composing change only
+      // Back on the accepted text (a selection change, a revert, or typed back): any check still in flight is stale.
+      _acceptedSeq = ++_seq; // older answers in flight may no longer replace it
+      _accepted = value;
+      if (_checkedText != value.text) {
+        setState(() {
+          _check = _acceptedCheck;
+          _checkedText = value.text;
+        });
+      }
       return;
     }
     final seq = ++_seq;
     final check = await _api.check(value.text);
-    if (!mounted || seq != _seq) return;
+    if (!mounted) return;
+    if (!check.overLimit && seq > _acceptedSeq) {
+      _accepted = value;
+      _acceptedCheck = check;
+      _acceptedSeq = seq;
+    }
+    if (seq != _seq) return; // stale: a newer change is being checked
     if (check.overLimit) {
-      // Refused: the field goes back to the last accepted value (the listener then sees no text change).
+      // Refused: the field goes back to the last accepted value (the listener then restores its check).
       _controller.value = _accepted;
       return;
     }
-    _accepted = value;
     setState(() {
       _check = check;
       _checkedText = value.text;
@@ -99,7 +118,10 @@ class _ReportScreenState extends State<ReportScreen> {
     if (!mounted) return;
     setState(() {
       _sending = false;
-      if (outcome != ReportOutcome.invalid) _outcome = outcome;
+      // invalid / failed: back on the form with the text, Send enabled again (never "Saved" for nothing stored).
+      if (outcome == ReportOutcome.sent || outcome == ReportOutcome.saved) {
+        _outcome = outcome;
+      }
     });
   }
 

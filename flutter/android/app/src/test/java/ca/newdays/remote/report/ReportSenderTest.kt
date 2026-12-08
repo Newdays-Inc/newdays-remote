@@ -37,6 +37,10 @@ class ReportSenderTest {
 
     private val secret = "the back office password is hunter2"
 
+    /** Counted down after a store write (single-flight test: Send's write-ahead is done). */
+    @Volatile
+    private var writeAhead: CountDownLatch? = null
+
     @Test
     fun `write-ahead - the report is on disk before the bridge is called`() {
         var onDiskAtCall = false
@@ -150,7 +154,7 @@ class ReportSenderTest {
     fun `crash window end to end - a kill between ok and delete, then a retry`() {
         // The first write (the write-ahead) lands; the second (the delete after ok) is "killed" before its rename.
         var writes = 0
-        val s = PendingReports(file, { logs += it }) { a, b -> if (++writes == 2) false else a.renameTo(b) }
+        val s = PendingReports(file, { logs += it }, rename = { a, b -> if (++writes == 2) false else a.renameTo(b) })
         updater.newStatus = IssueContract.STATUS_SENT
         assertEquals(Shown.SENT, sender(s).send(report("r1")))
         // Restart: the copy is still on disk.
@@ -198,7 +202,7 @@ class ReportSenderTest {
 
     @Test
     fun `single-flight - a retry while a hand-off runs is skipped, Send waits`() {
-        val s = store()
+        val s = PendingReports(file, { synchronized(logs) { logs += it } }, { a, b -> a.renameTo(b).also { writeAhead?.countDown() } })
         s.add(report("old"))
         val sender = sender(s)
         val inside = CountDownLatch(1)
@@ -217,9 +221,10 @@ class ReportSenderTest {
         assertTrue(sender.busy)
         assertEquals(ReportSender.RetryRun.SKIPPED_BUSY, sender.retryPending())
         var shown: Shown? = null
+        writeAhead = CountDownLatch(1)
         val send = Thread { shown = sender.send(report("new")) }.apply { start() }
-        Thread.sleep(100)
-        // Send wrote ahead but waits for the running hand-off.
+        assertTrue(writeAhead!!.await(5, TimeUnit.SECONDS))
+        // Send wrote ahead but waits for the running hand-off (the lock is held until release).
         assertTrue(store().contains("new"))
         assertEquals(1, updater.calls.count { it == "call:submitIssue" })
         release.countDown()
@@ -229,5 +234,84 @@ class ReportSenderTest {
         assertEquals(1, maxConcurrent)
         assertFalse(sender.busy)
         assertEquals(listOf("old", "new"), updater.outbox.keys.toList())
+    }
+
+    @Test
+    fun `retry - a per-report anomaly keeps that report and goes on to the next`() {
+        val s = store()
+        for (id in listOf("a", "b", "c", "d", "e")) s.add(report(id))
+        val tried = mutableListOf<String>()
+        updater.submitReply = {
+            val n = tried.size
+            tried += "x$n"
+            when (n) {
+                0 -> updater.reply(true, IssueContract.REPLY_STATUS to "weird") // bad_status
+                1 -> updater.reply(false, IssueContract.REPLY_ERROR to "new_error") // unknown_error
+                2 -> mapOf(IssueContract.REPLY_API_VERSION to 1) // bad_reply (no ok)
+                3 -> null // no_reply
+                else -> updater.reply(true, IssueContract.REPLY_STATUS to "queued")
+            }
+        }
+        assertEquals(ReportSender.RetryRun.DONE, sender().retryPending())
+        assertEquals(5, tried.size)
+        assertEquals(listOf("a", "b", "c", "d"), store().all().map { it.reportId })
+    }
+
+    @Test
+    fun `retry - every bridge-level failure stops the run`() {
+        val setups = listOf<Pair<String, () -> Unit>>(
+            "not installed" to { updater.installed = false },
+            "wrong package" to { updater.servingPackage = "com.other" },
+            "wrong signer" to { updater.certSha256 = OTHER_PIN },
+            "throw" to { updater.throwOnCall = DeadObjectException() },
+            "busy" to { updater.submitReply = { updater.reply(false, IssueContract.REPLY_ERROR to "busy") } },
+            "outbox_full" to { updater.submitReply = { updater.reply(false, IssueContract.REPLY_ERROR to "outbox_full") } },
+            "apiVersion 0" to { updater.submitReply = { mapOf(IssueContract.REPLY_API_VERSION to 0, IssueContract.REPLY_OK to true) } },
+        )
+        for ((name, setup) in setups) {
+            file.delete()
+            val fresh = FakeUpdater()
+            updater.installed = fresh.installed
+            updater.servingPackage = fresh.servingPackage
+            updater.certSha256 = fresh.certSha256
+            updater.throwOnCall = null
+            updater.submitReply = null
+            updater.calls.clear()
+            setup()
+            val s = store()
+            s.add(report("a"))
+            s.add(report("b"))
+            sender().retryPending()
+            assertEquals(name, 1, updater.calls.count { it.startsWith("acquire:") })
+            assertEquals(name, listOf("a", "b"), store().all().map { it.reportId })
+        }
+        // No pin: nothing acquired at all, the run stops too.
+        file.delete()
+        updater.installed = true
+        updater.calls.clear()
+        val s = store()
+        s.add(report("a"))
+        s.add(report("b"))
+        ReportSender(s, IssueBridge(updater, IssueContract.UPDATER_AUTHORITY, IssueContract.UPDATER_PACKAGE, "") {}, { now }, {}, {}).retryPending()
+        assertTrue(updater.calls.isEmpty())
+    }
+
+    @Test
+    fun `never Saved when nothing is stored - store unreadable and updater unavailable = NOT_SAVED`() {
+        file.mkdirs() // reading it is an IOException: the write-ahead stores nothing, not even in memory
+        updater.installed = false
+        assertEquals(Shown.NOT_SAVED, sender().send(report("r1")))
+        // Handed off it is fine: Sent.
+        updater.installed = true
+        updater.newStatus = IssueContract.STATUS_SENT
+        assertEquals(Shown.SENT, sender().send(report("r2")))
+    }
+
+    @Test
+    fun `the in-memory copy counts - file write failed, updater unavailable = Saved`() {
+        val s = PendingReports(file, { logs += it }, { _, _ -> false })
+        updater.installed = false
+        assertEquals(Shown.SAVED, sender(s).send(report("r1")))
+        assertTrue(s.contains("r1"))
     }
 }

@@ -189,4 +189,15 @@ class ReportTextTest {
         assertEquals(1000, ReportText.MAX_LENGTH)
         assertEquals(50, ReportText.MAX_LINES)
     }
+
+    @Test
+    fun `raw input over 100k units is too_long without cleaning, up to 100k is cleaned`() {
+        val huge = ReportText.check("a".repeat(ReportText.MAX_RAW_INPUT + 1))
+        assertEquals(ReportText.Check.TOO_LONG, huge.check)
+        assertEquals("", huge.cleaned)
+        // At the cap it is cleaned as usual (here: only spaces -> empty).
+        assertEquals(ReportText.Check.EMPTY, ReportText.check(" ".repeat(ReportText.MAX_RAW_INPUT)).check)
+        assertEquals(ReportText.Check.ACCEPT, ReportText.check("  ok  ").check)
+        assertEquals("ok", ReportText.check("  ok  ").cleaned)
+    }
 }

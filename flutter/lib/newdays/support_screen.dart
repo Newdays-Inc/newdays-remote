@@ -5,9 +5,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import 'primary_button.dart';
 import 'report_api.dart';
 import 'report_screen.dart';
 import 'theme.dart';
+
+// The button moved to primary_button.dart (no import cycle with report_screen.dart); re-exported for callers.
+export 'primary_button.dart' show ReportIssueButton, kReportIssueLabel;
 
 /// Logo asset. PLACEHOLDER until the owner supplies the final file (spec s14.3, open question 1): today it is the
 /// lowercase "newdays" wordmark with the sun, extracted from the website's footer logo (inline SVG). To swap it,
@@ -16,7 +20,6 @@ const String kNewdaysLogoAsset = 'assets/newdays_logo.svg';
 
 /// Placeholder copy (spec s14.3, open question 2).
 const String kSupportIntro = 'Need help? Tell us what is wrong.';
-const String kReportIssueLabel = 'Report an issue';
 
 /// AGPL-3.0 notice (spec s3.5 text; plain text, not a link).
 const String kSourceNotice =
@@ -129,60 +132,6 @@ class _SupportScreenState extends State<SupportScreen>
           ),
         ),
       ),
-    );
-  }
-}
-
-/// The one primary button: sun fill, ink bold text, at least 56 x 280 dp, rounded; sun-deep when pressed or focused.
-/// Also the report screen's Send and Done (s14.4: "Send (primary)"); faded while disabled.
-class ReportIssueButton extends StatelessWidget {
-  const ReportIssueButton({
-    super.key,
-    required this.onPressed,
-    this.label = kReportIssueLabel,
-  });
-
-  /// Null = disabled (Send while the message is empty after cleaning).
-  final VoidCallback? onPressed;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return ElevatedButton(
-      onPressed: onPressed,
-      style: ButtonStyle(
-        minimumSize: const WidgetStatePropertyAll(Size(280, 56)),
-        padding: const WidgetStatePropertyAll(
-          EdgeInsets.symmetric(horizontal: 32, vertical: 16),
-        ),
-        elevation: const WidgetStatePropertyAll(0),
-        shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-        foregroundColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.disabled)
-              ? NewdaysColors.inkSoft
-              : NewdaysColors.ink,
-        ),
-        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-        backgroundColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.disabled)
-              ? NewdaysColors.sun.withAlpha(0x59)
-              : states.contains(WidgetState.pressed) ||
-                      states.contains(WidgetState.focused)
-                  ? NewdaysColors.sunDeep
-                  : NewdaysColors.sun,
-        ),
-        side: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
-              ? const BorderSide(color: NewdaysColors.sunDeep, width: 2)
-              : BorderSide.none,
-        ),
-        textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-        ),
-      ),
-      child: Text(label),
     );
   }
 }

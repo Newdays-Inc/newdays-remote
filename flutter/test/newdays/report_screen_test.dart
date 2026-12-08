@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/newdays/report_api.dart';
 import 'package:flutter_hbb/newdays/report_screen.dart';
-import 'package:flutter_hbb/newdays/support_screen.dart';
+import 'package:flutter_hbb/newdays/primary_button.dart';
 import 'package:flutter_hbb/newdays/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -57,6 +57,24 @@ class FakeReportApi implements ReportApi {
 
   @override
   Future<void> retryPending() async => retries++;
+}
+
+/// Answers each check only when the test says so (in order), like a slow channel.
+class DelayedApi extends FakeReportApi {
+  final _pending = <(String, Completer<TextCheck>)>[];
+
+  @override
+  Future<TextCheck> check(String text) {
+    final c = Completer<TextCheck>();
+    _pending.add((text, c));
+    return c.future;
+  }
+
+  Future<void> answerNext(WidgetTester tester) async {
+    final (text, c) = _pending.removeAt(0);
+    c.complete(await super.check(text));
+    await tester.pump();
+  }
 }
 
 void main() {
@@ -263,6 +281,71 @@ void main() {
     expect(find.text('Saved, will send when online'), findsNothing);
   });
 
+  testWidgets('failed answer: the form keeps the text, Send enabled again',
+      (tester) async {
+    api.outcome = ReportOutcome.failed;
+    await pumpReport(tester);
+    await type(tester, 'Printer jams');
+    await tester.tap(sendButton());
+    await tester.pumpAndSettle();
+    expect(find.text('Saved, will send when online'), findsNothing);
+    expect(find.text('Sent'), findsNothing);
+    expect(fieldText(tester), 'Printer jams');
+    expect(sendEnabled(tester), isTrue);
+    await tester.tap(sendButton());
+    await tester.pumpAndSettle();
+    expect(api.sent, ['Printer jams', 'Printer jams']);
+  });
+
+  group('checks answered late (typing ahead of the channel)', () {
+    late DelayedApi delayed;
+
+    Future<void> pumpDelayed(WidgetTester tester) async {
+      delayed = DelayedApi();
+      api = delayed;
+      await pumpReport(tester);
+    }
+
+    Future<void> typeOnly(WidgetTester tester, String text) async {
+      await tester.enterText(find.byKey(const Key('report-field')), text);
+      await tester.pump();
+    }
+
+    testWidgets(
+        'a refused edit falls back to the newest good text, even if its answer was stale',
+        (tester) async {
+      await pumpDelayed(tester);
+      final a = 'a' * 999;
+      await typeOnly(tester, a); // check 1 pending
+      await typeOnly(tester, '${a}bb'); // check 2 pending: 1001 units
+      await delayed.answerNext(tester); // 1: accept (stale: 2 is newer)
+      await delayed.answerNext(tester); // 2: too_long -> revert
+      expect(fieldText(tester), a);
+      expect(counter(tester), '999 / 1000');
+      expect(sendEnabled(tester), isTrue);
+    });
+
+    testWidgets(
+        'a stale answer after typing back to the accepted text changes nothing',
+        (tester) async {
+      await pumpDelayed(tester);
+      await typeOnly(tester, 'abc');
+      await delayed.answerNext(tester); // accept "abc"
+      await typeOnly(tester, 'abcd'); // pending
+      await typeOnly(tester, 'abc'); // back on the accepted text
+      expect(sendEnabled(tester), isTrue);
+      await delayed.answerNext(tester); // the stale "abcd" answer
+      expect(counter(tester), '3 / 1000');
+      expect(sendEnabled(tester), isTrue);
+      // A refused edit now goes back to "abc", not to the stale "abcd".
+      await typeOnly(tester, 'x' * 1001);
+      await delayed.answerNext(tester);
+      expect(fieldText(tester), 'abc');
+      expect(counter(tester), '3 / 1000');
+      expect(sendEnabled(tester), isTrue);
+    });
+  });
+
   testWidgets('Cancel goes back without sending', (tester) async {
     await pumpReport(tester);
     await type(tester, 'never mind');
@@ -330,9 +413,14 @@ void main() {
       expect(await api.send('x'), ReportOutcome.saved);
       sendAnswer = 'invalid';
       expect(await api.send('x'), ReportOutcome.invalid);
+      sendAnswer = 'failed';
+      expect(await api.send('x'), ReportOutcome.failed);
+      sendAnswer = 'something else';
+      expect(await api.send('x'), ReportOutcome.failed);
     });
 
-    test('failures never surface: check unavailable, send saved', () async {
+    test('a channel failure is never "Saved": check unavailable, send failed',
+        () async {
       messenger.setMockMethodCallHandler(channel, (call) async {
         throw PlatformException(code: 'boom', message: 'stack trace here');
       });
@@ -340,14 +428,28 @@ void main() {
       final c = await api.check('x');
       expect(c.accepted, isFalse);
       expect(c.overLimit, isFalse);
-      expect(await api.send('x'), ReportOutcome.saved);
+      expect(await api.send('x'), ReportOutcome.failed);
       await api.retryPending();
     });
 
-    test('no handler at all (MissingPluginException) is handled too', () async {
+    test('no handler at all (MissingPluginException): failed, not saved',
+        () async {
       const api = ChannelReportApi();
       expect((await api.check('x')).result, 'unavailable');
-      expect(await api.send('x'), ReportOutcome.saved);
+      expect(await api.send('x'), ReportOutcome.failed);
+    });
+
+    testWidgets('only the 30 s timeout of a send that reached Kotlin is Saved',
+        (tester) async {
+      final never = Completer<Object?>();
+      messenger.setMockMethodCallHandler(channel, (call) => never.future);
+      const api = ChannelReportApi();
+      ReportOutcome? outcome;
+      api.send('x').then((o) => outcome = o);
+      await tester.pump(const Duration(seconds: 29));
+      expect(outcome, isNull);
+      await tester.pump(const Duration(seconds: 2));
+      expect(outcome, ReportOutcome.saved);
     });
   });
 }

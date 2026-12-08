@@ -2,8 +2,8 @@
 // `// NEWDAYS` hook in MainActivity.configureFlutterEngine (both flavors). Our own channel: upstream's channel and
 // its pos guard are untouched. Methods:
 //  - reportText.check(text) -> {cleaned, length, lines, result}: the Kotlin ReportText (the one implementation) for the
-//    live counter, the field limits and Send;
-//  - report.send(text) -> "sent" | "saved" | "invalid" (NewdaysReports.send, off the main thread);
+//    live counter, the field limits and Send; raw input over ReportText.MAX_RAW_INPUT is reject:too_long uncleaned;
+//  - report.send(text) -> "sent" | "saved" | "invalid" | "failed" (NewdaysReports.send, off the main thread);
 //  - report.retry() -> retry pending reports (the Support screen / report screen opened).
 // The text is never logged.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
@@ -24,7 +24,7 @@ object ReportChannel {
         MethodChannel(messenger, NAME).setMethodCallHandler { call, result ->
             when (call.method) {
                 "reportText.check" -> {
-                    val r = ReportText.clean(call.arguments as? String ?: "")
+                    val r = ReportText.check(call.arguments as? String ?: "")
                     result.success(
                         mapOf("cleaned" to r.cleaned, "length" to r.length, "lines" to r.lines, "result" to r.check.wire),
                     )

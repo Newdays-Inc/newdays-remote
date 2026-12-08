@@ -351,11 +351,15 @@ for f in ("src/newdays.rs",
           _KR + "input/NewdaysInput.kt", "flutter/android/app/src/dev/AndroidManifest.xml",
           "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
           "flutter/lib/newdays/theme.dart", "flutter/lib/newdays/report_api.dart", "flutter/lib/newdays/report_screen.dart",
+          "flutter/lib/newdays/primary_button.dart",
           _KR + "report/ReportText.kt", _KR + "report/IssueContract.kt", _KR + "report/IssueBridge.kt",
           _KR + "report/AndroidProviderAccess.kt", _KR + "report/PendingReports.kt", _KR + "report/ReportSender.kt",
           _KR + "report/RetryTriggers.kt", _KR + "report/NewdaysReports.kt", _KR + "report/ReportChannel.kt",
           "newdays/harness/settings.gradle", "newdays/harness/build.gradle", "newdays/harness/app/build.gradle",
           "newdays/harness/app/src/main/AndroidManifest.xml",
+          "newdays/harness/app/src/main/kotlin/ca/newdays/fleet/remote/harness/FakeIssueProvider.kt",
+          "newdays/harness/app/src/main/kotlin/ca/newdays/fleet/remote/harness/FakeOutbox.kt",
+          "newdays/harness/app/src/main/kotlin/ca/newdays/fleet/remote/harness/HarnessActivity.kt",
           "flutter/assets/newdays_logo.svg", "flutter/assets/LEGAL.txt"):
     if not os.path.isfile(f):
         fail("Newdays file missing: " + f)
