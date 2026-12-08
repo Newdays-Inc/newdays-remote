@@ -1,0 +1,110 @@
+// NEWDAYS: which capture and input path a session uses (spec PHASE5 s7.1, s14.2 P2/P3; wave 5.5). Pure Kotlin, no
+// Android types, unit-tested on the JVM (CapabilityPolicyTest). The Android glue (permission checks, the mirror,
+// the injector) is in ca.newdays.remote.capture and ca.newdays.remote.input.
+// Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
+package ca.newdays.remote
+
+/** Capture path of a session; [wire] is the name reported in logs (and by getStatus once wave 5.3 adds it). */
+enum class CaptureMode(val wire: String) {
+    /** DisplayManager mirror (SUNMI CAPTURE_VIDEO_OUTPUT): no consent, no MediaProjection. */
+    MIRROR("mirror"),
+
+    /** Upstream's MediaProjection path, unchanged (dev only; it needs the consent the stock UI asks for). */
+    MEDIA_PROJECTION("mediaProjection"),
+
+    /** No capture: the supporter sees no picture (pos without the grant; never a consent dialog). */
+    NONE("none"),
+}
+
+/** Input path of a session. */
+enum class InputMode(val wire: String) {
+    /** Injected MotionEvents/KeyEvents (SUNMI INJECT_EVENTS), through Instrumentation. */
+    INJECT("inject"),
+
+    /** Upstream's accessibility InputService, unchanged (dev only; pos removes the service). */
+    ACCESSIBILITY("accessibility"),
+
+    /** No input. */
+    NONE("none"),
+}
+
+/** Result of the mirror's first-frame check ([CapabilityPolicy.MIRROR_CHECK_MS] after it started). */
+enum class MirrorCheck {
+    /** A frame with picture content arrived. */
+    NON_BLACK,
+
+    /** Frames arrived, all black (screen off, a black screen, or a mirror that shows nothing). */
+    BLACK,
+
+    /** No frame at all. */
+    NO_FRAME,
+
+    /** The virtual display could not be created (SecurityException without the grant, or null). */
+    FAILED,
+}
+
+object CapabilityPolicy {
+    const val PERMISSION_CAPTURE = "android.permission.CAPTURE_VIDEO_OUTPUT"
+    const val PERMISSION_INJECT = "android.permission.INJECT_EVENTS"
+
+    // android.hardware.display.DisplayManager flag values (public API constants; literal here so the JVM tests see
+    // the real values, not android.jar stubs).
+    const val VIRTUAL_DISPLAY_FLAG_PUBLIC = 1
+    const val VIRTUAL_DISPLAY_FLAG_SECURE = 4
+    const val VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR = 16
+
+    /**
+     * The mirror's virtual display flags, in this one place (s7.1): AUTO_MIRROR | PUBLIC are fixed (the probe's
+     * method A, passed on the D3 Pro 2026-12-07). VIRTUAL_DISPLAY_FLAG_SECURE is deliberately NOT set, although the
+     * SUNMI profile also grants CAPTURE_SECURE_VIDEO_OUTPUT: without it, windows marked FLAG_SECURE (a payment or PIN
+     * screen) are not mirrored, the privacy-preserving default. **Provisional until open question 7** (spec s13);
+     * checklist row 27 verifies it on the device. Changing it means changing this constant and its test.
+     */
+    const val MIRROR_FLAGS = VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or VIRTUAL_DISPLAY_FLAG_PUBLIC
+
+    /** s7.1: no non-black frame within 3 s counts as a mirror failure (dev falls back; see [mirrorFailsOn]). */
+    const val MIRROR_CHECK_MS = 3_000L
+
+    /** s7.1: capture stops 30 s after the last session ends (a reconnect within that time reuses the mirror). */
+    const val CAPTURE_LINGER_MS = 30_000L
+
+    /**
+     * Capture for a session. [captureGranted]: CAPTURE_VIDEO_OUTPUT is granted (checkSelfPermission). [mirrorFailed]:
+     * the mirror already failed for the current sessions ([mirrorFailsOn]).
+     *  - granted and not failed: MIRROR, in both flavors;
+     *  - otherwise pos: NONE (never the MediaProjection consent, P2);
+     *  - otherwise dev: MEDIA_PROJECTION (upstream's path, as stock).
+     */
+    fun capture(pos: Boolean, captureGranted: Boolean, mirrorFailed: Boolean): CaptureMode = when {
+        captureGranted && !mirrorFailed -> CaptureMode.MIRROR
+        pos -> CaptureMode.NONE
+        else -> CaptureMode.MEDIA_PROJECTION
+    }
+
+    /**
+     * Whether the mirror counts as failed after its first-frame check, so the session falls back ([capture] with
+     * mirrorFailed = true). FAILED always does. BLACK and NO_FRAME fail only in dev, which has a real fallback
+     * (MediaProjection); pos would fall back to NONE, which shows nothing either, while a black or silent mirror may
+     * simply be an off or dark screen that lights up a moment later (newdays/DEVIATIONS.md, wave 5.5).
+     */
+    fun mirrorFailsOn(pos: Boolean, check: MirrorCheck): Boolean = when (check) {
+        MirrorCheck.NON_BLACK -> false
+        MirrorCheck.FAILED -> true
+        MirrorCheck.BLACK, MirrorCheck.NO_FRAME -> !pos
+    }
+
+    /**
+     * Input for a session. [injectGranted]: INJECT_EVENTS is granted. [injectFailed]: the self-test injection (or a
+     * later injection) was refused. [accessibilityConnected]: upstream's InputService is bound (dev only).
+     *  - granted and not failed: INJECT, in both flavors;
+     *  - otherwise pos: NONE (pos has no accessibility service and never opens its settings, P3);
+     *  - otherwise dev: ACCESSIBILITY when connected, else NONE (both mean: upstream's path handles the event).
+     */
+    fun input(pos: Boolean, injectGranted: Boolean, injectFailed: Boolean, accessibilityConnected: Boolean): InputMode =
+        when {
+            injectGranted && !injectFailed -> InputMode.INJECT
+            pos -> InputMode.NONE
+            accessibilityConnected -> InputMode.ACCESSIBILITY
+            else -> InputMode.NONE
+        }
+}

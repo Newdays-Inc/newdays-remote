@@ -216,6 +216,37 @@ jobs:
           after flutter/lib/main.dart "import 'models/platform_model.dart';" "import 'newdays/support_app.dart'; // NEWDAYS" "pos Support app import missing"
           after flutter/lib/main.dart 'void runMobileApp() async {' \
             'if (isNewdaysPos) { await runNewdaysSupportApp(); return; } // NEWDAYS' "P1/P9: pos does not run the Support app before upstream start-up"
+          # ---- Wave 5.5: SUNMI capture and input (both flavors). Hooks around upstream's capture and input calls.
+          ms="$kt/MainService.kt"
+          after "$ms" '    private var isHalfScale: Boolean? = null;' '// NEWDAYS: capture begin' "capture helper block missing (newdaysStartCapture)"
+          need "$ms" '    // NEWDAYS: capture end' "capture helper block not closed"
+          need "$ms" 'val started = ca.newdays.remote.capture.NewdaysCapture.start(this, SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi) ?: return null' \
+            "capture helper does not ask NewdaysCapture (CapabilityPolicy)"
+          after "$ms" '    private fun startCapture(inVoiceCall: Boolean): Boolean {' \
+            'if (!isStart) newdaysStartCapture()?.let { return it } // NEWDAYS: capture-start' "startCapture does not try the SUNMI mirror first"
+          after "$ms" '    fun stopCapture() {' 'ca.newdays.remote.capture.NewdaysCapture.stop() // NEWDAYS: capture-stop' "stopCapture does not stop the mirror"
+          after "$ms" '        super.onDestroy()' 'ca.newdays.remote.capture.NewdaysCapture.release() // NEWDAYS: capture-release' "onDestroy does not free the mirror"
+          need "$ms" 'if (!ca.newdays.remote.input.NewdaysInput.touch(this, mask, x, y)) InputService.ctx?.onTouchInput(mask, x, y) // NEWDAYS' "touch input not routed to InjectInputSink"
+          need "$ms" 'if (!ca.newdays.remote.input.NewdaysInput.mouse(this, mask, x, y)) InputService.ctx?.onMouseInput(mask, x, y) // NEWDAYS' "mouse input not routed to InjectInputSink"
+          need "$ms" 'if (!ca.newdays.remote.input.NewdaysInput.key(this, input)) InputService.ctx?.onKeyEvent(input) // NEWDAYS' "key input not routed to InjectInputSink"
+          # Every upstream InputService input call in MainService goes through NewdaysInput (no unguarded call left).
+          for call in onTouchInput onMouseInput onKeyEvent; do
+            n="$(grep -cF "InputService.ctx?.$call(" "$ms" || true)"
+            [ "$n" = 1 ] || err "MainService.kt: InputService.ctx?.$call called $n times (expected 1, guarded)"
+            grep -F "InputService.ctx?.$call(" "$ms" | grep -qF 'ca.newdays.remote.input.NewdaysInput.' || err "MainService.kt: unguarded InputService.ctx?.$call"
+          done
+          # Mirror flags in one constant: AUTO_MIRROR | PUBLIC, never VIRTUAL_DISPLAY_FLAG_SECURE (provisional, open
+          # question 7); our capture code never uses MediaProjection (no consent path, P2).
+          cap=flutter/android/app/src/main/kotlin/ca/newdays/remote
+          need "$cap/CapabilityPolicy.kt" 'const val MIRROR_FLAGS = VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or VIRTUAL_DISPLAY_FLAG_PUBLIC' "mirror flags are not AUTO_MIRROR | PUBLIC"
+          need "$cap/capture/MirrorCapture.kt" 'r.surface, CapabilityPolicy.MIRROR_FLAGS)' "MirrorCapture does not use CapabilityPolicy.MIRROR_FLAGS"
+          ! grep -rnE 'VIRTUAL_DISPLAY_FLAG_SECURE|DisplayManager\.VIRTUAL_DISPLAY_FLAG|android\.media\.projection|createScreenCaptureIntent' "$cap/capture" "$cap/input" \
+            || err "capture/input code uses the secure flag, a raw DisplayManager flag or MediaProjection (s7.1, P2)"
+          for f in flutter/android/app/src/pos/AndroidManifest.xml flutter/android/app/src/dev/AndroidManifest.xml; do
+            need "$f" '<uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT"' "CAPTURE_VIDEO_OUTPUT not declared"
+            need "$f" '<uses-permission android:name="android.permission.INJECT_EVENTS"' "INJECT_EVENTS not declared"
+            ! grep -qF 'CAPTURE_SECURE_VIDEO_OUTPUT"' "$f" || err "$f: CAPTURE_SECURE_VIDEO_OUTPUT declared (s7.1)"
+          done
           # pos manifest overlay (committed file; the built APK is checked again in the android job).
           pm=flutter/android/app/src/pos/AndroidManifest.xml
           need "$pm" 'android:name="com.carriez.flutter_hbb.InputService"' "P3: InputService not removed in pos"
@@ -710,6 +741,13 @@ jobs:
           fgs="$(attr_of com.carriez.flutter_hbb.MainService foregroundServiceType "$pos")"
           echo "pos MainService: $fgs"
           [ "$(num "$fgs")" = "$((0x40000000))" ] || err "pos: MainService foregroundServiceType is not specialUse only (s7.1): $fgs"
+          # Wave 5.5, both flavors: the SUNMI Remote Control permissions (consent-free capture and input); never the secure
+          # capture permission (FLAG_SECURE windows stay hidden, provisional until open question 7).
+          for perm in CAPTURE_VIDEO_OUTPUT INJECT_EVENTS; do
+            grep -qF "\"android.permission.$perm\"" <<<"$pos" || err "pos: $perm not declared (wave 5.5)"
+            grep -qF "\"android.permission.$perm\"" <<<"$dev" || err "dev: $perm not declared (wave 5.5)"
+          done
+          grep -qF '"android.permission.CAPTURE_SECURE_VIDEO_OUTPUT"' <<<"$pos$dev" && err "CAPTURE_SECURE_VIDEO_OUTPUT declared (s7.1)"
           # dev: stock declarations kept (dev = today's behaviour).
           grep -qF 'com.carriez.flutter_hbb.InputService' <<<"$dev" || err "dev: InputService missing (dev must stay stock)"
           grep -qF '"android.intent.category.LAUNCHER"' <<<"$dev" || err "dev: no LAUNCHER entry"

@@ -89,7 +89,8 @@ object PosService {
 
     /**
      * MainService.onStartCommand (pos): start the rendezvous service and return. Never requests the MediaProjection
-     * consent (P2); capture stays `none` until wave 5.5. START_STICKY: Android restarts the service if it is killed
+     * consent (P2); capture is the SUNMI mirror when granted, else `none` (wave 5.5, ca.newdays.remote.capture).
+     * START_STICKY: Android restarts the service if it is killed
      * (newdays/DEVIATIONS.md). When the forced options did not hold, the service stops instead (no server).
      */
     fun onStartCommand(service: Service): Int {

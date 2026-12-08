@@ -341,6 +341,10 @@ for f in ("src/newdays.rs",
           "flutter/android/app/src/main/res/drawable/newdays_stat.xml",
           _KR + "PosService.kt", _KR + "PosPolicy.kt", _KR + "PosEvents.kt", _KR + "PosNotification.kt",
           _KR + "NewdaysNative.kt", _KR + "NewdaysColors.kt", _KR + "chat/ChatOverlay.kt", _KR + "chat/ChatState.kt",
+          _KR + "CapabilityPolicy.kt", _KR + "capture/CaptureSource.kt", _KR + "capture/MirrorCapture.kt",
+          _KR + "capture/FrameCheck.kt", _KR + "capture/NewdaysCapture.kt", _KR + "input/InputSink.kt",
+          _KR + "input/InjectInputSink.kt", _KR + "input/PointerMapper.kt", _KR + "input/KeyPlan.kt",
+          _KR + "input/NewdaysInput.kt", "flutter/android/app/src/dev/AndroidManifest.xml",
           "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
           "flutter/lib/newdays/theme.dart",
           "flutter/assets/newdays_logo.svg", "flutter/assets/LEGAL.txt"):
@@ -420,6 +424,44 @@ hook(MAIN_DART, "import 'models/platform_model.dart';",
 hook(MAIN_DART, 'void runMobileApp() async {',
      '  if (isNewdaysPos) { await runNewdaysSupportApp(); return; } // NEWDAYS: pos-ui (Newdays Support app, s14)')
 
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 5.5: consent-free capture and input with the SUNMI Remote Control grant (spec PHASE5 s7.1, s2.7), both flavors.
+# CapabilityPolicy (ca.newdays.remote) picks the path per session: CAPTURE_VIDEO_OUTPUT -> MirrorCapture (DisplayManager
+# AUTO_MIRROR|PUBLIC into an ImageReader, frames to the same FFI.onVideoFrameUpdate as stock), INJECT_EVENTS ->
+# InjectInputSink (Instrumentation). Without a grant: pos `none` (never a dialog), dev upstream's MediaProjection and
+# accessibility paths, untouched. The permissions are declared by the flavor manifest overlays (src/dev, src/pos).
+# MainService: a helper method (block) + start/stop/destroy hooks around upstream's capture; the three InputService
+# calls run only when NewdaysInput did not inject.
+block(MS, '    private var isHalfScale: Boolean? = null;', [
+    '    // NEWDAYS: capture begin (wave 5.5, spec PHASE5 s7.1; logic in ca.newdays.remote.capture.NewdaysCapture)',
+    '    // Consent-free capture chosen by CapabilityPolicy (SUNMI CAPTURE_VIDEO_OUTPUT): MirrorCapture feeds the same',
+    '    // FFI.onVideoFrameUpdate path as the stock ImageReader. Null: not ours, the stock MediaProjection path runs (dev).',
+    '    // False: no capture (pos without the grant: `none`, never the consent).',
+    '    private fun newdaysStartCapture(): Boolean? {',
+    '        updateScreenInfo(resources.configuration.orientation)',
+    '        val started = ca.newdays.remote.capture.NewdaysCapture.start(this, SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi) ?: return null',
+    '        if (started) {',
+    '            _isStart = true',
+    '            FFI.setFrameRawEnable("video", true)',
+    '            MainActivity.rdClipboardManager?.setCaptureStarted(true)',
+    '        }',
+    '        return started',
+    '    }',
+    '    // NEWDAYS: capture end',
+], "capture")
+hook(MS, '    private fun startCapture(inVoiceCall: Boolean): Boolean {',
+     '        if (!isStart) newdaysStartCapture()?.let { return it } // NEWDAYS: capture-start (mirror, or none in pos; null = the stock MediaProjection path)')
+hook(MS, '    fun stopCapture() {',
+     '        ca.newdays.remote.capture.NewdaysCapture.stop() // NEWDAYS: capture-stop (stop the mirror frames; it is freed 30 s after the last session)')
+hook(MS, '        super.onDestroy()',
+     '        ca.newdays.remote.capture.NewdaysCapture.release() // NEWDAYS: capture-release (free the mirror with the service)')
+replace_line(MS, '                    InputService.ctx?.onTouchInput(mask, x, y)',
+             '                    if (!ca.newdays.remote.input.NewdaysInput.touch(this, mask, x, y)) InputService.ctx?.onTouchInput(mask, x, y) // NEWDAYS: input-touch (INJECT_EVENTS, else stock)')
+replace_line(MS, '                    InputService.ctx?.onMouseInput(mask, x, y)',
+             '                    if (!ca.newdays.remote.input.NewdaysInput.mouse(this, mask, x, y)) InputService.ctx?.onMouseInput(mask, x, y) // NEWDAYS: input-mouse (INJECT_EVENTS, else stock)')
+replace_line(MS, '        InputService.ctx?.onKeyEvent(input)',
+             '        if (!ca.newdays.remote.input.NewdaysInput.key(this, input)) InputService.ctx?.onKeyEvent(input) // NEWDAYS: input-key (INJECT_EVENTS, else stock)')
+
 # Self-check: every hook, block and replaced line is present exactly once.
 for path, line in HOOKS + REPLACED:
     if _read(path).replace("\r\n", "\n").count(line + "\n") != 1:
@@ -478,6 +520,7 @@ print("server config applied (3 values set, locked: %s; local: %s; built-in: %s;
       "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
-print("wave 5.2 applied: flavors dev/pos, %d hooks, %d replaced lines (pos: Newdays Support app, zero prompts, "
-      "headless start, minimal notification, native chat window)" % (len(HOOKS), len(REPLACED)))
+print("wave 5.2/5.5 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, zero "
+      "prompts, headless start, minimal notification, native chat window; both: SUNMI mirror capture and injected "
+      "input when granted)" % (len(HOOKS), len(REPLACED), len(BLOCKS)))
 PY
