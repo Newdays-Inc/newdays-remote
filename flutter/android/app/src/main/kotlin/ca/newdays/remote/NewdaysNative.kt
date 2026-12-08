@@ -1,0 +1,16 @@
+// NEWDAYS: JNI entry points into librustdesk.so for the pos flavor; implemented in src/newdays.rs.
+// Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
+package ca.newdays.remote
+
+object NewdaysNative {
+    init {
+        // Same library as upstream's ffi.FFI; loading it twice in one class loader is a no-op.
+        System.loadLibrary("rustdesk")
+    }
+
+    /** Lock an option for this process (Rust OVERWRITE_SETTINGS): read before any stored value, cannot be saved. */
+    external fun lockOption(key: String, value: String)
+
+    /** Send a chat message to the session [connId] (upstream ui_cm_interface::send_chat). */
+    external fun sendChat(connId: Int, text: String)
+}

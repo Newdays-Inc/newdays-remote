@@ -276,6 +276,153 @@ if srv.count(NO_CHAT_BUTTON) != 1:
 if srv.count(NOTICE_IMPORT) != 1 or srv.count(NOTICE) != 1:
     fail(SERVER_PAGE + ": licence notice missing")
 
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 5.2: the Newdays Support app (spec PHASE5 s4.2 flavors, s7.1 headless start and notification, s14 zero prompts,
+# Support screen, chat). Flavors: dev = the stock UI (as before), pos = the Newdays Support app. Both share one
+# applicationId and one librustdesk.so; every pos behaviour below is a one-line hook guarded by
+# BuildConfig.NEWDAYS_POS (Kotlin) / isNewdaysPos (Dart, from `--flavor pos`), never a removal of dev behaviour.
+# New code lives in new files (no merge conflicts): flutter/android/app/src/main/kotlin/ca/newdays/remote/,
+# flutter/android/app/src/pos/ (manifest overlay and resources), flutter/lib/newdays/, flutter/assets/newdays_logo.svg,
+# flutter/assets/LEGAL.txt, src/newdays.rs. Prompt map P1-P11: newdays/MODIFICATIONS.md.
+def _read(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+def _write(path, s):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(s)
+
+def hook(path, anchor, line, expect=1):
+    """Insert `line` right after the line that is exactly `anchor`. `line` carries '// NEWDAYS: <tag>'; an existing
+    line with the same tag right after the anchor is replaced (idempotent; the file's CRLF/LF is kept)."""
+    tag = re.search(r'// NEWDAYS: (\S+)', line)
+    if not tag:
+        fail("hook line without a '// NEWDAYS: <tag>' marker: " + line[:60])
+    pat = (r'(?m)^' + re.escape(anchor) + r'(\r?\n)'
+           r'(?:[^\r\n]*// NEWDAYS: ' + re.escape(tag.group(1)) + r'[^\r\n]*\r?\n)?')
+    s = _read(path)
+    new, n = re.subn(pat, lambda m: anchor + m.group(1) + line + m.group(1), s)
+    if n != expect:
+        fail("%s: expected %d match(es) for hook anchor '%s', found %d (upstream changed?)" % (path, expect, anchor[:60], n))
+    if new != s:
+        _write(path, new)
+    HOOKS.append((path, line))
+
+def block(path, anchor, body, tag):
+    """Insert the lines `body` between '// NEWDAYS: <tag> begin' and '... end' markers right after the line `anchor`
+    (idempotent: an existing block with the same tag is replaced)."""
+    s = _read(path)
+    eol = "\r\n" if "\r\n" in s else "\n"
+    text = eol.join(body) + eol
+    pat = (r'(?m)^' + re.escape(anchor) + r'\r?\n'
+           r'(?:[ \t]*// NEWDAYS: ' + re.escape(tag) + r' begin.*?// NEWDAYS: ' + re.escape(tag) + r' end[^\r\n]*\r?\n)?')
+    new, n = re.subn(pat, lambda m: anchor + eol + text, s, flags=re.S)
+    if n != 1:
+        fail("%s: expected 1 match for block anchor '%s', found %d (upstream changed?)" % (path, anchor[:60], n))
+    if new != s:
+        _write(path, new)
+    BLOCKS.append((path, text))
+
+HOOKS, BLOCKS, REPLACED = [], [], []
+
+def replace_line(path, original, patched):
+    """Replace the whole line `original` by `patched` (which carries '// NEWDAYS'); idempotent."""
+    pat = r'(?m)^(?:' + re.escape(original) + r'|' + re.escape(patched) + r')(?=\r?$)'
+    edit(path, pat, patched)
+    REPLACED.append((path, patched))
+
+for f in ("src/newdays.rs", "flutter/android/app/src/pos/AndroidManifest.xml",
+          "flutter/android/app/src/main/kotlin/ca/newdays/remote/PosService.kt",
+          "flutter/android/app/src/main/kotlin/ca/newdays/remote/PosPolicy.kt",
+          "flutter/android/app/src/main/kotlin/ca/newdays/remote/PosNotification.kt",
+          "flutter/android/app/src/main/kotlin/ca/newdays/remote/NewdaysNative.kt",
+          "flutter/android/app/src/main/kotlin/ca/newdays/remote/chat/ChatOverlay.kt",
+          "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
+          "flutter/assets/newdays_logo.svg", "flutter/assets/LEGAL.txt"):
+    if not os.path.isfile(f):
+        fail("Newdays file missing: " + f)
+
+# Gradle: product flavors dev/pos (same applicationId; SUNMI grants are per package), BuildConfig.NEWDAYS_POS (AGP 8
+# generates BuildConfig only when asked), JUnit for the JVM tests in app/src/test.
+GRADLE = "flutter/android/app/build.gradle"
+block(GRADLE, '    namespace "com.carriez.flutter_hbb"', [
+    '    // NEWDAYS: flavors begin (spec PHASE5 s4.2): dev = stock UI, pos = Newdays Support app; one applicationId.',
+    '    buildFeatures { buildConfig true }',
+    '    flavorDimensions "newdays"',
+    '    productFlavors {',
+    '        dev { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "false" }',
+    '        pos { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "true" }',
+    '    }',
+    '    // NEWDAYS: flavors end',
+], "flavors")
+hook(GRADLE, '    implementation "rustls:rustls-platform-verifier:0.1.1"',
+     "    testImplementation 'junit:junit:4.13.2' // NEWDAYS: junit (JVM tests of ca.newdays.remote)")
+
+# Rust: src/newdays.rs (JNI lockOption/sendChat, chat and session-end events to MainService). The connection manager
+# hands every chat message and every session end to it as well as to the Flutter UI (which may not be running).
+hook("src/lib.rs", 'mod ui_cm_interface;',
+     '#[cfg(target_os = "android")] mod newdays; // NEWDAYS: module src/newdays.rs')
+hook("src/flutter.rs", '        fn new_message(&self, id: i32, text: String) {',
+     '            #[cfg(target_os = "android")] crate::newdays::on_chat_message(id, &text); // NEWDAYS: chat-to-service (pos chat window)')
+hook("src/flutter.rs", '        fn remove_connection(&self, id: i32, close: bool) {',
+     '            #[cfg(target_os = "android")] crate::newdays::on_remove_connection(id); // NEWDAYS: session-end-to-service (pos chat window)')
+
+KT = "flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/"
+MS, MA, BR = KT + "MainService.kt", KT + "MainActivity.kt", KT + "BootReceiver.kt"
+# MainService: options/config dir/clipboard before the server starts; headless start (P2); no consent (P2); chat and
+# session events; minimal notification (s7.1); no stock channel; no per-connection notifications (s7.1, P8).
+hook(MS, '        FFI.init(this)',
+     '        if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceCreate(this) // NEWDAYS: pos-create (forced options, config dir, clipboard)')
+hook(MS, '        super.onStartCommand(intent, flags, startId)',
+     '        if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand() // NEWDAYS: pos-headless-start (never the MediaProjection consent, P2)')
+hook(MS, '    private fun requestMediaProjection(recovery: Boolean = false) {',
+     '        if (BuildConfig.NEWDAYS_POS) return // NEWDAYS: P2-service (no MediaProjection consent in pos)')
+hook(MS, '    fun rustSetByName(name: String, arg1: String, arg2: String) {',
+     '        if (BuildConfig.NEWDAYS_POS && ca.newdays.remote.PosService.onRustSetByName(this, name, arg1)) return // NEWDAYS: pos-events (chat window, sessions)')
+hook(MS, '    private fun createForegroundNotification() {',
+     '        if (BuildConfig.NEWDAYS_POS) { ca.newdays.remote.PosNotification.startForeground(this); return } // NEWDAYS: pos-notification (s7.1)')
+replace_line(MS, '        notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {',
+             '        notificationChannel = if (!BuildConfig.NEWDAYS_POS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { // NEWDAYS: no stock channel in pos')
+replace_line(MS, '                        onClientAuthorizedNotification(id, type, username, peerId)',
+             '                        if (!BuildConfig.NEWDAYS_POS) onClientAuthorizedNotification(id, type, username, peerId) // NEWDAYS: no per-connection notification in pos')
+replace_line(MS, '                        loginRequestNotification(id, type, username, peerId)',
+             '                        if (!BuildConfig.NEWDAYS_POS) loginRequestNotification(id, type, username, peerId) // NEWDAYS: no accept prompt notification in pos (P8)')
+replace_line(MS, '                            voiceCallRequestNotification(id, "Voice Call Request", username, peerId)',
+             '                            if (!BuildConfig.NEWDAYS_POS) voiceCallRequestNotification(id, "Voice Call Request", username, peerId) // NEWDAYS: no voice call prompt in pos (P11)')
+# MainActivity: clipboard manager without the UI; start the service when the app opens; no consent (P2); refuse every
+# prompting channel method (P2-P7, P9); no floating window (P10).
+hook(MA, '            get() = _rdClipboardManager;',
+     '        fun newdaysEnsureClipboard(ctx: Context) { if (_rdClipboardManager == null) { _rdClipboardManager = RdClipboardManager(ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager); FFI.setClipboardManager(_rdClipboardManager!!) } } // NEWDAYS: clipboard-without-ui (pos)')
+hook(MA, '        super.onCreate(savedInstanceState)',
+     '        if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.ensureRunning(this) // NEWDAYS: pos-start-on-open')
+hook(MA, '    private fun requestMediaProjection() {',
+     '        if (BuildConfig.NEWDAYS_POS) return // NEWDAYS: P2-activity (no MediaProjection consent in pos)')
+hook(MA, '        flutterMethodChannel.setMethodCallHandler { call, result ->',
+     '            if (BuildConfig.NEWDAYS_POS && !ca.newdays.remote.PosPolicy.isChannelMethodAllowed(call.method)) { result.success(false); return@setMethodCallHandler } // NEWDAYS: pos-channel-guard (zero prompts)')
+replace_line(MA, '        if (!disableFloatingWindow && MainService.isReady) {',
+             '        if (!BuildConfig.NEWDAYS_POS && !disableFloatingWindow && MainService.isReady) { // NEWDAYS: P10 no floating window in pos')
+# BootReceiver: pos starts on boot and after an update, without the start-on-boot setting, permission checks or toast.
+hook(BR, '    override fun onReceive(context: Context, intent: Intent) {',
+     '        if (BuildConfig.NEWDAYS_POS) { ca.newdays.remote.PosService.onBroadcast(context, intent.action); return } // NEWDAYS: pos-boot (boot and MY_PACKAGE_REPLACED, no toast)')
+# Flutter: the pos APK runs the Newdays Support app instead of the stock UI, before any upstream start-up code.
+MAIN_DART = "flutter/lib/main.dart"
+hook(MAIN_DART, "import 'models/platform_model.dart';",
+     "import 'newdays/support_app.dart'; // NEWDAYS: pos-import")
+hook(MAIN_DART, 'void runMobileApp() async {',
+     '  if (isNewdaysPos) { await runNewdaysSupportApp(); return; } // NEWDAYS: pos-ui (Newdays Support app, s14)')
+
+# Self-check: every hook, block and replaced line is present exactly once.
+for path, line in HOOKS + REPLACED:
+    if _read(path).replace("\r\n", "\n").count(line + "\n") != 1:
+        fail("%s: Newdays hook missing or duplicated: %s" % (path, line.strip()[:70]))
+for path, text in BLOCKS:
+    if _read(path).replace("\r\n", "\n").count(text.replace("\r\n", "\n")) != 1:
+        fail("%s: Newdays block missing or duplicated" % path)
+for path, original in ((MS, '        notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {'),
+                       (MA, '        if (!disableFloatingWindow && MainService.isReady) {')):
+    if re.search(r'(?m)^' + re.escape(original) + r'\r?$', _read(path)):
+        fail("%s: unpatched line left: %s" % (path, original.strip()[:70]))
+
 edit("flutter/android/app/build.gradle", r'applicationId "[^"]*"', 'applicationId "%s"' % app_id)
 
 MF = "flutter/android/app/src/main/AndroidManifest.xml"
@@ -323,4 +470,6 @@ print("server config applied (3 values set, locked: %s; local: %s; built-in: %s;
       "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
+print("wave 5.2 applied: flavors dev/pos, %d hooks, %d replaced lines (pos: Newdays Support app, zero prompts, "
+      "headless start, minimal notification, native chat window)" % (len(HOOKS), len(REPLACED)))
 PY

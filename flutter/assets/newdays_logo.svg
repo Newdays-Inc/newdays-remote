@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="215" height="96" viewBox="0 0 215 96" fill="none">
+  <!-- NEWDAYS: PLACEHOLDER logo for the Newdays Support screen (spec PHASE5 s14.3, open question 1).
+       Extracted from the Newdays website's footer logo (inline SVG "logo-foot" in newdays-landing.html): the lowercase
+       "newdays" wordmark with the sun. The web font (Plus Jakarta Sans) is not bundled: the wordmark renders in the
+       system sans-serif. Swap point: replace this file with the owner's final logo (same name), or change
+       kNewdaysLogoAsset in flutter/lib/newdays/support_screen.dart. -->
+  <defs>
+    <linearGradient id="footsun" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#FF5A4D"/>
+      <stop offset="1" stop-color="#FFC24B"/>
+    </linearGradient>
+  </defs>
+  <line x1="14" y1="14" x2="14" y2="78" stroke="#C9D2DD" stroke-width="2" stroke-linecap="round"/>
+  <line x1="14" y1="78" x2="200" y2="78" stroke="#C9D2DD" stroke-width="2" stroke-linecap="round"/>
+  <path d="M14 78 A50 50 0 0 1 64 28" stroke="url(#footsun)" stroke-width="4" stroke-linecap="round" fill="none"/>
+  <circle cx="64" cy="28" r="11" fill="url(#footsun)"/>
+  <text x="26" y="78" font-family="sans-serif" font-size="34" letter-spacing="-1.2"><tspan font-weight="600" fill="#0E2038">new</tspan><tspan font-weight="700" fill="#FF5A4D">days</tspan></text>
+</svg>

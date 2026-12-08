@@ -141,6 +141,77 @@ jobs:
             | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/jaselee0905/newdays-remote'" \
             | grep -F 'fontSize: 12' | grep -F 'const Color(0xFF555555)' >/dev/null \
             || err "licence notice missing on the Share screen (or not right after its spacer, or not 12 px #555555)"
+
+          # ---- Wave 5.2: Newdays Support app (pos flavor). Every patch below is one `// NEWDAYS` line (or block).
+          # need FILE TEXT MSG: TEXT occurs exactly once. after FILE ANCHOR TEXT MSG: the line right after the (unique)
+          # line ANCHOR contains TEXT, so the hook sits where it must (e.g. the first statement of a function).
+          need() { n="$(grep -cF -- "$2" "$1" || true)"; [ "$n" = 1 ] || err "$3 ($1: found $n, expected 1)"; }
+          after() {
+            n="$(grep -cxF -- "$2" "$1" || true)"
+            if [ "$n" != 1 ]; then err "$4 ($1: anchor found $n times)"; return; fi
+            grep -A1 -xF -- "$2" "$1" | sed -n 2p | grep -qF -- "$3" || err "$4 ($1: not right after its anchor)"
+          }
+          gr=flutter/android/app/build.gradle
+          kt=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb
+          after "$gr" '    namespace "com.carriez.flutter_hbb"' '// NEWDAYS: flavors begin' "flavors block missing"
+          need "$gr" 'buildFeatures { buildConfig true }' "BuildConfig not generated (BuildConfig.NEWDAYS_POS)"
+          need "$gr" 'dev { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "false" }' "dev flavor missing"
+          need "$gr" 'pos { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "true" }' "pos flavor missing"
+          need "$gr" '// NEWDAYS: flavors end' "flavors block not closed"
+          need "$gr" "testImplementation 'junit:junit:4.13.2' // NEWDAYS" "junit for the JVM tests missing"
+          need src/lib.rs '#[cfg(target_os = "android")] mod newdays; // NEWDAYS' "src/newdays.rs not registered in src/lib.rs"
+          after src/flutter.rs '        fn new_message(&self, id: i32, text: String) {' \
+            'crate::newdays::on_chat_message(id, &text); // NEWDAYS' "chat messages not forwarded to MainService (pos chat window)"
+          after src/flutter.rs '        fn remove_connection(&self, id: i32, close: bool) {' \
+            'crate::newdays::on_remove_connection(id); // NEWDAYS' "session end not forwarded to MainService (pos chat window)"
+          after "$kt/MainService.kt" '        FFI.init(this)' \
+            'if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceCreate(this) // NEWDAYS' "pos forced options / config dir / clipboard hook missing"
+          after "$kt/MainService.kt" '        super.onStartCommand(intent, flags, startId)' \
+            'if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand() // NEWDAYS' "P2/headless start: pos onStartCommand hook missing"
+          after "$kt/MainService.kt" '    private fun requestMediaProjection(recovery: Boolean = false) {' \
+            'if (BuildConfig.NEWDAYS_POS) return // NEWDAYS' "P2: MainService.requestMediaProjection not blocked in pos"
+          after "$kt/MainService.kt" '    fun rustSetByName(name: String, arg1: String, arg2: String) {' \
+            'ca.newdays.remote.PosService.onRustSetByName(this, name, arg1)) return // NEWDAYS' "pos chat/session events hook missing"
+          after "$kt/MainService.kt" '    private fun createForegroundNotification() {' \
+            'ca.newdays.remote.PosNotification.startForeground(this); return } // NEWDAYS' "pos minimal notification hook missing"
+          need "$kt/MainService.kt" 'notificationChannel = if (!BuildConfig.NEWDAYS_POS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { // NEWDAYS' "stock high-importance channel still created in pos"
+          need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS) onClientAuthorizedNotification(id, type, username, peerId) // NEWDAYS' "per-connection notification still posted in pos"
+          need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS) loginRequestNotification(id, type, username, peerId) // NEWDAYS' "P8: accept-prompt notification still posted in pos"
+          need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS) voiceCallRequestNotification(id, "Voice Call Request", username, peerId) // NEWDAYS' "P11: voice call prompt still posted in pos"
+          after "$kt/MainActivity.kt" '            get() = _rdClipboardManager;' \
+            'fun newdaysEnsureClipboard(ctx: Context) {' "clipboard manager without the UI (pos) missing"
+          after "$kt/MainActivity.kt" '        super.onCreate(savedInstanceState)' \
+            'if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.ensureRunning(this) // NEWDAYS' "pos service start on app open missing"
+          after "$kt/MainActivity.kt" '    private fun requestMediaProjection() {' \
+            'if (BuildConfig.NEWDAYS_POS) return // NEWDAYS' "P2: MainActivity.requestMediaProjection not blocked in pos"
+          after "$kt/MainActivity.kt" '        flutterMethodChannel.setMethodCallHandler { call, result ->' \
+            '!ca.newdays.remote.PosPolicy.isChannelMethodAllowed(call.method)) { result.success(false); return@setMethodCallHandler } // NEWDAYS' \
+            "P2-P7/P9: prompting channel methods not refused in pos"
+          need "$kt/MainActivity.kt" 'if (!BuildConfig.NEWDAYS_POS && !disableFloatingWindow && MainService.isReady) { // NEWDAYS' "P10: floating window still started in pos"
+          after "$kt/BootReceiver.kt" '    override fun onReceive(context: Context, intent: Intent) {' \
+            'ca.newdays.remote.PosService.onBroadcast(context, intent.action); return } // NEWDAYS' "pos boot/update start (no toast) missing"
+          after flutter/lib/main.dart "import 'models/platform_model.dart';" "import 'newdays/support_app.dart'; // NEWDAYS" "pos Support app import missing"
+          after flutter/lib/main.dart 'void runMobileApp() async {' \
+            'if (isNewdaysPos) { await runNewdaysSupportApp(); return; } // NEWDAYS' "P1/P9: pos does not run the Support app before upstream start-up"
+          # pos manifest overlay (committed file; the built APK is checked again in the android job).
+          pm=flutter/android/app/src/pos/AndroidManifest.xml
+          need "$pm" 'android:name="com.carriez.flutter_hbb.InputService"' "P3: InputService not removed in pos"
+          need "$pm" 'android:name="com.carriez.flutter_hbb.FloatingWindowService"' "P10: FloatingWindowService not removed in pos"
+          need "$pm" 'android:foregroundServiceType="specialUse"' "pos MainService type is not specialUse only"
+          need "$pm" '<action android:name="android.intent.action.MY_PACKAGE_REPLACED" />' "pos does not start after an update"
+          need "$pm" 'android:name="android.permission.RECORD_AUDIO" tools:node="remove"' "P11: RECORD_AUDIO not removed in pos"
+          # Zero prompts, statically: our own code never asks for a permission, a settings screen or the consent.
+          if grep -rnE 'requestPermissions|XXPermissions|ACTION_MANAGE_OVERLAY_PERMISSION|ACTION_ACCESSIBILITY_SETTINGS|createScreenCaptureIntent|REQUEST_IGNORE_BATTERY|Toast\.|AlertDialog|showDialog' \
+               flutter/android/app/src/main/kotlin/ca flutter/lib/newdays; then
+            err "Newdays code contains a prompt or permission request (s14.2)"
+          fi
+          # Colours: branding.env, the Dart theme and the Kotlin colours agree (s14.3).
+          for c in PAPER DAWN_TOP SUN SUN_DEEP INK INK_SOFT CORAL; do
+            hex="$(sed -n "s/^COLOR_$c=\"#\([0-9A-Fa-f]\{6\}\)\"$/\1/p" newdays/config/branding.env | tr a-f A-F)"
+            [ -n "$hex" ] || { err "branding.env: COLOR_$c missing"; continue; }
+            grep -qF "Color(0xFF$hex)" flutter/lib/newdays/theme.dart || err "theme.dart: $c is not #$hex"
+            grep -qF "0xFF$hex.toInt()" flutter/android/app/src/main/kotlin/ca/newdays/remote/NewdaysColors.kt || err "NewdaysColors.kt: $c is not #$hex"
+          done
           exit "$fail"
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}
@@ -188,15 +259,22 @@ jobs:
             echo "newdays/auth not present yet (wave 5.3): skipped"
           fi
 
-      - name: Gradle JVM unit tests
+      # Newdays Dart tests only (flutter/test/newdays: Support screen, theme vs branding.env). Upstream's tests are
+      # not ours to gate on.
+      - name: Flutter tests (Newdays)
+        working-directory: flutter
+        run: flutter test test/newdays
+
+      # JVM tests of ca.newdays.remote (both flavors: the pure logic is flavor-independent, and compiling both also
+      # compiles every Kotlin hook of the dry-run tree above). Gradle needs flutter.sdk in local.properties.
+      - name: Gradle JVM unit tests (dev and pos)
         run: |
-          if [ -d flutter/android/app/src/test ]; then
-            export JAVA_HOME="$JAVA_HOME_17_X64"
-            cd flutter/android
-            ./gradlew --no-daemon :app:testDebugUnitTest
-          else
-            echo "no JVM unit tests yet (wave 5.3+): skipped"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          cd flutter/android
+          if [ ! -f local.properties ]; then
+            printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$(dirname "$(dirname "$(command -v flutter)")")" "$ANDROID_HOME" > local.properties
           fi
+          ./gradlew --no-daemon :app:testDevDebugUnitTest :app:testPosDebugUnitTest
 
   # ---------------------------------------------------------------------------------------------------------------
   bridge:
@@ -282,7 +360,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------------------
   android-arm64:
-    name: arm64 dev APK
+    name: arm64 APKs (dev and pos flavors)
     if: github.event_name != 'pull_request'
     needs: [unit, bridge]
     runs-on: ubuntu-24.04
@@ -489,7 +567,8 @@ jobs:
             echo "keyPassword=$DEV_KEY_PASSWORD"
           } > flutter/android/key.properties
 
-      - name: Build dev APK (arm64)
+      # Two flavors from one librustdesk.so (spec s4.2): DEV = the stock UI, POS = the Newdays Support app.
+      - name: Build dev and pos APKs (arm64)
         id: apk-build
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
@@ -498,40 +577,99 @@ jobs:
           # Gradle heap, as upstream.
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" flutter/android/gradle.properties
           cd flutter
-          # --flavor dev/pos arrives with wave 5.2 (no flavors exist in the pinned tree yet).
-          flutter build apk --release --target-platform android-arm64 \
-            --build-number "$NEWDAYS_VERSION_CODE" --build-name "$NEWDAYS_VERSION_NAME"
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp build/app/outputs/flutter-apk/app-release.apk \
-            "$GITHUB_WORKSPACE/out/newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
+          for flavor in dev pos; do
+            flutter build apk --release --flavor "$flavor" --target-platform android-arm64 \
+              --build-number "$NEWDAYS_VERSION_CODE" --build-name "$NEWDAYS_VERSION_NAME"
+            up="$(tr a-z A-Z <<<"$flavor")"
+            cp "build/app/outputs/flutter-apk/app-${flavor}-release.apk" \
+              "$GITHUB_WORKSPACE/out/newdays-remote-${up}-${NEWDAYS_VERSION_NAME}-arm64.apk"
+          done
 
-      - name: Verify APK (signature, package, versionCode)
+      - name: Verify APKs (signature, package, versionCode)
         run: |
           set -o pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          APK="out/newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
-          echo "build-tools: $BT"; java -version 2>&1 | head -n 1; ls -l "$APK"
-          # Capture full output (incl. stderr) so a failure is diagnosable; apksigner reports
-          # "DOES NOT VERIFY" on stdout, which a bare pipe into grep would swallow.
-          if ! sig="$("$BT/apksigner" verify --print-certs "$APK" 2>&1)"; then
-            echo "$sig" | head -n 40; echo "::error::apksigner verify failed"; exit 1
-          fi
-          # apksigner labels signers "Signer #1" (v1/v3 present) or "V2 Signer" (v2-only, build-tools 37).
-          grep -E '(Signer #1|V[0-9]+(\.[0-9]+)? Signer):? certificate (DN|SHA-256)' <<<"$sig" || true
+          echo "build-tools: $BT"; java -version 2>&1 | head -n 1
           # Pin the dev certificate (a public fingerprint, not a secret): wrong key = fail.
           DEV_CERT_SHA256=9ac6db0fdb3bcb783d55d2b46406373ea95ad6d16928ba7c5f1af669963fa2fc
-          certs="$(grep -oE 'certificate SHA-256 digest: [0-9a-f]{64}' <<<"$sig" | awk '{print $NF}' | sort -u)"
-          if [ "$certs" != "$DEV_CERT_SHA256" ]; then
-            echo "$sig" | grep -v '^WARNING' | head -n 20; echo "::error::APK is not signed by exactly the pinned dev certificate"; exit 1
-          fi
-          badging="$("$BT/aapt2" dump badging "$APK" 2>&1)" || { echo "$badging" | head -n 20; echo "::error::aapt2 failed"; exit 1; }
-          if ! grep -E "^package: name='ca\.newdays\.fleet\.remote' versionCode='${NEWDAYS_VERSION_CODE}'" <<<"$badging"; then
-            grep -E "^package:" <<<"$badging"; echo "::error::unexpected package name or versionCode"; exit 1
-          fi
+          for up in DEV POS; do
+            APK="out/newdays-remote-${up}-${NEWDAYS_VERSION_NAME}-arm64.apk"
+            ls -l "$APK"
+            # Capture full output (incl. stderr) so a failure is diagnosable; apksigner reports
+            # "DOES NOT VERIFY" on stdout, which a bare pipe into grep would swallow.
+            if ! sig="$("$BT/apksigner" verify --print-certs "$APK" 2>&1)"; then
+              echo "$sig" | head -n 40; echo "::error::$up: apksigner verify failed"; exit 1
+            fi
+            # apksigner labels signers "Signer #1" (v1/v3 present) or "V2 Signer" (v2-only, build-tools 37).
+            grep -E '(Signer #1|V[0-9]+(\.[0-9]+)? Signer):? certificate (DN|SHA-256)' <<<"$sig" || true
+            certs="$(grep -oE 'certificate SHA-256 digest: [0-9a-f]{64}' <<<"$sig" | awk '{print $NF}' | sort -u)"
+            if [ "$certs" != "$DEV_CERT_SHA256" ]; then
+              echo "$sig" | grep -v '^WARNING' | head -n 20; echo "::error::$up: APK is not signed by exactly the pinned dev certificate"; exit 1
+            fi
+            badging="$("$BT/aapt2" dump badging "$APK" 2>&1)" || { echo "$badging" | head -n 20; echo "::error::$up: aapt2 failed"; exit 1; }
+            if ! grep -E "^package: name='ca\.newdays\.fleet\.remote' versionCode='${NEWDAYS_VERSION_CODE}'" <<<"$badging"; then
+              grep -E "^package:" <<<"$badging"; echo "::error::$up: unexpected package name or versionCode"; exit 1
+            fi
+            grep -E "^application-label:'Newdays Support'" <<<"$badging" || { echo "::error::$up: app label is not Newdays Support"; exit 1; }
+          done
+
+      # The merged manifests as built (spec s10 row 5.2 acceptance): pos has the LAUNCHER entry, no accessibility
+      # service, no mediaProjection/microphone FGS type, no RECORD_AUDIO, no floating window, starts after an update;
+      # dev keeps the stock declarations. Names and values come from `aapt2 dump xmltree` of the APK.
+      - name: Verify merged manifests (pos zero prompts, dev stock)
+        run: |
+          set -o pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          fail=0
+          err() { echo "::error::$1"; fail=1; }
+          xt() { "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$1"; }
+          pos="$(xt "out/newdays-remote-POS-${NEWDAYS_VERSION_NAME}-arm64.apk")" || { echo "::error::aapt2 xmltree failed (pos)"; exit 1; }
+          dev="$(xt "out/newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk")" || { echo "::error::aapt2 xmltree failed (dev)"; exit 1; }
+          # Value of attribute $2 on the element whose android:name is $1 (first match after it, same element).
+          attr_of() { awk -v n="$1" -v a="$2" '
+            /E: / { inel=0 }
+            index($0, "android:name(") && index($0, "\"" n "\"") { inel=1; next }
+            inel && index($0, "android:" a "(") { print; exit }' <<<"$3"; }
+          grep -qF '"android.intent.category.LAUNCHER"' <<<"$pos" || err "pos: no LAUNCHER entry (s4.2 launcher icon)"
+          grep -qF '"android.permission.BIND_ACCESSIBILITY_SERVICE"' <<<"$pos" && err "pos: an accessibility service is declared (P3)"
+          grep -qF '"android.accessibilityservice.AccessibilityService"' <<<"$pos" && err "pos: accessibility intent filter present (P3)"
+          grep -qF 'com.carriez.flutter_hbb.InputService' <<<"$pos" && err "pos: InputService declared (P3)"
+          grep -qF 'com.carriez.flutter_hbb.FloatingWindowService' <<<"$pos" && err "pos: FloatingWindowService declared (P10)"
+          grep -qF 'com.carriez.flutter_hbb.PermissionRequestTransparentActivity' <<<"$pos" && err "pos: MediaProjection consent activity declared (P2)"
+          grep -qF '"android.permission.RECORD_AUDIO"' <<<"$pos" && err "pos: RECORD_AUDIO declared (P11)"
+          grep -qF '"android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"' <<<"$pos" && err "pos: FOREGROUND_SERVICE_MEDIA_PROJECTION declared (P2)"
+          grep -qF '"android.permission.FOREGROUND_SERVICE_MICROPHONE"' <<<"$pos" && err "pos: FOREGROUND_SERVICE_MICROPHONE declared (P11)"
+          grep -qF '"android.permission.POST_NOTIFICATIONS"' <<<"$pos" || err "pos: POST_NOTIFICATIONS must stay declared (P4, granted by the profile)"
+          grep -qF '"android.permission.SYSTEM_ALERT_WINDOW"' <<<"$pos" || err "pos: SYSTEM_ALERT_WINDOW must stay declared (chat window, overlay)"
+          grep -qF '"android.intent.action.MY_PACKAGE_REPLACED"' <<<"$pos" || err "pos: no MY_PACKAGE_REPLACED start (s14.2)"
+          grep -qF '"android.intent.action.BOOT_COMPLETED"' <<<"$pos" || err "pos: no BOOT_COMPLETED start (s14.2)"
+          # foregroundServiceType of MainService: exactly specialUse (0x40000000); mediaProjection is 0x20, microphone 0x80.
+          # aapt2 prints the value as decimal or as "(type 0x11)0x..."; compare numerically.
+          num() { v="${1##*=}"; v="${v##*)}"; v="${v%% *}"; [ -n "$v" ] && echo $((v)) || echo -1; }
+          fgs="$(attr_of com.carriez.flutter_hbb.MainService foregroundServiceType "$pos")"
+          echo "pos MainService: $fgs"
+          [ "$(num "$fgs")" = "$((0x40000000))" ] || err "pos: MainService foregroundServiceType is not specialUse only (s7.1): $fgs"
+          # dev: stock declarations kept (dev = today's behaviour).
+          grep -qF 'com.carriez.flutter_hbb.InputService' <<<"$dev" || err "dev: InputService missing (dev must stay stock)"
+          grep -qF '"android.intent.category.LAUNCHER"' <<<"$dev" || err "dev: no LAUNCHER entry"
+          dfgs="$(attr_of com.carriez.flutter_hbb.MainService foregroundServiceType "$dev")"
+          echo "dev MainService: $dfgs"
+          [ "$(num "$dfgs")" = "$((0x400000a0))" ] || err "dev: MainService foregroundServiceType is not specialUse|mediaProjection|microphone: $dfgs"
+          exit "$fail"
+
+      # JVM tests again on the real build tree (the unit job runs them on the dry-run tree).
+      - name: Gradle JVM unit tests (release build tree)
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        run: |
+          export PATH="$JAVA_HOME/bin:$PATH"
+          cd flutter/android
+          ./gradlew --no-daemon :app:testDevReleaseUnitTest :app:testPosReleaseUnitTest
 
       # Public repo: artifacts are downloadable by any signed-in user and the APK contains the server address.
       # Only the encrypted file and the hash of the ENCRYPTED file are uploaded. Never the plaintext, never its hash.
-      - name: Encrypt APK
+      - name: Encrypt APKs
         env:
           ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
         run: |
@@ -539,11 +677,14 @@ jobs:
           if [ -z "$ARTIFACT_PASSPHRASE" ]; then echo "::error::secret ARTIFACT_PASSPHRASE is not set"; exit 1; fi
           if [ "${#ARTIFACT_PASSPHRASE}" -lt 32 ]; then echo "::error::secret ARTIFACT_PASSPHRASE is shorter than 32 characters"; exit 1; fi
           mkdir -p upload
-          F="newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk"
-          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "out/$F" -out "upload/$F.enc" -pass env:ARTIFACT_PASSPHRASE
-          (cd upload && sha256sum "$F.enc" > SHA256SUMS)
+          for up in DEV POS; do
+            F="newdays-remote-${up}-${NEWDAYS_VERSION_NAME}-arm64.apk"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "out/$F" -out "upload/$F.enc" -pass env:ARTIFACT_PASSPHRASE
+          done
+          (cd upload && sha256sum ./*.apk.enc | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS)
 
-      - name: Upload encrypted dev APK
+      # One artifact with both encrypted APKs (dev = stock UI, pos = Newdays Support app; same package, same dev key).
+      - name: Upload encrypted APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: newdays-remote-DEV-build-${{ env.NEWDAYS_VERSION_NAME }}
