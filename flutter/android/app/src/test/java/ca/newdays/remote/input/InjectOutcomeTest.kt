@@ -49,7 +49,7 @@ class InjectOutcomeTest {
     @Test
     fun noPermissionOrNoMethodAlwaysRefusesOtherFailuresOnlyInTheSelfTest() {
         // The self-test refuses on every failure, so pos reports `none` instead of half-working input.
-        for (o in InjectOutcome.values()) assertEquals(o.name, o != InjectOutcome.OK, o.refuses(selfTest = true))
+        for (o in InjectOutcome.entries) assertEquals(o.name, o != InjectOutcome.OK, o.refuses(selfTest = true))
         assertTrue(InjectOutcome.DENIED.refuses(selfTest = false))
         assertTrue(InjectOutcome.UNAVAILABLE.refuses(selfTest = false))
         assertFalse(InjectOutcome.REJECTED.refuses(selfTest = false))

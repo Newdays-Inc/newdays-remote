@@ -41,7 +41,8 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private var draining = false
 
     // Input thread only.
-    private val held = HeldKeys()
+    private val held = HeldKeys() // keyboard keys (key events)
+    private val mouseKeys = HeldKeys() // BACK/HOME/RECENTS from mouse buttons, apart: never clears a keyboard key
     private var downTime = 0L
     private var refused = false
     private var inputManager: InputManager? = null
@@ -92,8 +93,9 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
             for (op in mapper.reset()) queue.add(Pending.Op(op))
             queue.add(Pending.Task {
                 val now = SystemClock.uptimeMillis()
-                for (code in held.releaseAll()) {
-                    inject(keyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
+                for (code in mouseKeys.releaseAll() + held.releaseAll()) {
+                    val up = keyEvent(now, now, KeyEvent.ACTION_UP, code, 0)
+                    if (!inject(up)) inject(up)
                 }
             })
             scheduleLocked()
@@ -151,9 +153,9 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
                 // tracked while down: an up that fails twice is sent again by releaseHeld at the session end.
                 val now = SystemClock.uptimeMillis()
                 if (inject(keyEvent(now, now, KeyEvent.ACTION_DOWN, op.keyCode, 0))) {
-                    held.injected(op.keyCode, true)
+                    mouseKeys.injected(op.keyCode, true)
                     val up = keyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, op.keyCode, 0)
-                    if (inject(up) || inject(up)) held.injected(op.keyCode, false)
+                    if (inject(up) || inject(up)) mouseKeys.injected(op.keyCode, false)
                 }
             }
         }
@@ -192,16 +194,16 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         fingerDown = motion(now, now, MotionEvent.ACTION_DOWN, x, y)
     }
 
-    /** Lift the finger. An up the system did not take is tried once more, then cancelled: never a stuck finger. */
+    /**
+     * Lift the finger. Nothing is sent when the down was never taken (no stray up). An up the system did not take is
+     * tried once more, then cancelled: never a stuck finger.
+     */
     private fun lift(x: Int, y: Int) {
-        if (motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y) || !fingerDown) {
-            fingerDown = false
-            return
-        }
-        if (!motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y)) {
-            motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, x, y)
-        }
+        if (!fingerDown) return
         fingerDown = false
+        if (motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y)) return
+        if (motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y)) return
+        motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, x, y)
     }
 
     /** One touch event of the single finger. True: the system took it. */
