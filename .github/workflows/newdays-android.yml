@@ -316,11 +316,15 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
+          # Gradle heap as in the android job (the default 1 GB runs out in Jetifier on the Flutter engine jars).
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" flutter/android/gradle.properties
           cd flutter
           # Generates the Gradle wrapper and local.properties (not committed upstream).
           flutter build apk --config-only
           cd android
-          ./gradlew --no-daemon :app:testPosDebugUnitTest :app:processPosDebugManifest :app:processDevDebugManifest \
+          # arm64 only (the only ABI we ship): one Flutter engine jar instead of four.
+          ./gradlew --no-daemon -Ptarget-platform=android-arm64 \
+            :app:testPosDebugUnitTest :app:processPosDebugManifest :app:processDevDebugManifest \
             -x :app:compileFlutterBuildPosDebug -x :app:compileFlutterBuildDevDebug
           cd "$GITHUB_WORKSPACE"
           for flavor in pos dev; do
