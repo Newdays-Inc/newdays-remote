@@ -31,7 +31,8 @@ object PosPolicy {
         "enable-audio" to "N",
         // s4.1: no direct IP access.
         "direct-server" to "N",
-        // Input allowed (delivered by INJECT_EVENTS from wave 5.5; never the accessibility service in pos).
+        // For wave 5.5 (input through INJECT_EVENTS, never the accessibility service in pos): pinned now so a stored
+        // option cannot switch remote input off once 5.5 lands. No effect in 5.2 (no input path yet).
         "enable-keyboard" to "Y",
     )
 
@@ -40,11 +41,16 @@ object PosPolicy {
         "android.intent.action.BOOT_COMPLETED",
         "android.intent.action.QUICKBOOT_POWERON",
         "android.intent.action.MY_PACKAGE_REPLACED",
-        // Upstream's debug action (adb shell am broadcast), kept for testing without a reboot.
-        "com.carriez.flutter_hbb.DEBUG_BOOT_COMPLETED",
     )
 
     fun shouldStartOn(action: String?): Boolean = action != null && action in START_ACTIONS
+
+    /**
+     * Fail closed (s4.1): the server may start only if every forced option reads back with its forced value from the
+     * core ([read] = Config::get_option through JNI; null when the read itself failed). Any mismatch, e.g. approve-mode
+     * not "password" or verification-method not "use-permanent-password", keeps the server off.
+     */
+    fun locksHold(read: (String) -> String?): Boolean = FORCED_OPTIONS.all { (key, value) -> read(key) == value }
 
     /**
      * Methods of upstream's Flutter channel ("mChannel") that the pos UI may call. Every other method is refused

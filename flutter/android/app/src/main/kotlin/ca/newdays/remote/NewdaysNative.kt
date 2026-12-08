@@ -11,6 +11,9 @@ object NewdaysNative {
     /** Lock an option for this process (Rust OVERWRITE_SETTINGS): read before any stored value, cannot be saved. */
     external fun lockOption(key: String, value: String)
 
+    /** The locked value of [key] (Rust OVERWRITE_SETTINGS), null when not locked: read back before the server starts. */
+    external fun getOption(key: String): String?
+
     /** Send a chat message to the session [connId] (upstream ui_cm_interface::send_chat). */
     external fun sendChat(connId: Int, text: String)
 }

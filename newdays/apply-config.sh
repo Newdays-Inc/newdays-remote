@@ -323,21 +323,26 @@ def block(path, anchor, body, tag):
         _write(path, new)
     BLOCKS.append((path, text))
 
-HOOKS, BLOCKS, REPLACED = [], [], []
+HOOKS, BLOCKS, REPLACED, ORIGINALS = [], [], [], []
 
 def replace_line(path, original, patched):
     """Replace the whole line `original` by `patched` (which carries '// NEWDAYS'); idempotent."""
     pat = r'(?m)^(?:' + re.escape(original) + r'|' + re.escape(patched) + r')(?=\r?$)'
     edit(path, pat, patched)
     REPLACED.append((path, patched))
+    ORIGINALS.append((path, original))
 
-for f in ("src/newdays.rs", "flutter/android/app/src/pos/AndroidManifest.xml",
-          "flutter/android/app/src/main/kotlin/ca/newdays/remote/PosService.kt",
-          "flutter/android/app/src/main/kotlin/ca/newdays/remote/PosPolicy.kt",
-          "flutter/android/app/src/main/kotlin/ca/newdays/remote/PosNotification.kt",
-          "flutter/android/app/src/main/kotlin/ca/newdays/remote/NewdaysNative.kt",
-          "flutter/android/app/src/main/kotlin/ca/newdays/remote/chat/ChatOverlay.kt",
+_KR = "flutter/android/app/src/main/kotlin/ca/newdays/remote/"
+for f in ("src/newdays.rs",
+          "flutter/android/app/src/pos/AndroidManifest.xml",
+          "flutter/android/app/src/pos/res/drawable/launch_background.xml",
+          "flutter/android/app/src/pos/res/drawable-v21/launch_background.xml",
+          "flutter/android/app/src/pos/res/values/strings.xml",
+          "flutter/android/app/src/main/res/drawable/newdays_stat.xml",
+          _KR + "PosService.kt", _KR + "PosPolicy.kt", _KR + "PosEvents.kt", _KR + "PosNotification.kt",
+          _KR + "NewdaysNative.kt", _KR + "NewdaysColors.kt", _KR + "chat/ChatOverlay.kt", _KR + "chat/ChatState.kt",
           "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
+          "flutter/lib/newdays/theme.dart",
           "flutter/assets/newdays_logo.svg", "flutter/assets/LEGAL.txt"):
     if not os.path.isfile(f):
         fail("Newdays file missing: " + f)
@@ -356,7 +361,7 @@ block(GRADLE, '    namespace "com.carriez.flutter_hbb"', [
     '    // NEWDAYS: flavors end',
 ], "flavors")
 hook(GRADLE, '    implementation "rustls:rustls-platform-verifier:0.1.1"',
-     "    testImplementation 'junit:junit:4.13.2' // NEWDAYS: junit (JVM tests of ca.newdays.remote)")
+     "    testImplementation 'junit:junit:4.13.2'; testImplementation 'org.json:json:20240303' // NEWDAYS: junit (JVM tests of ca.newdays.remote; real org.json, android.jar only has stubs)")
 
 # Rust: src/newdays.rs (JNI lockOption/sendChat, chat and session-end events to MainService). The connection manager
 # hands every chat message and every session end to it as well as to the Flutter UI (which may not be running).
@@ -374,7 +379,11 @@ MS, MA, BR = KT + "MainService.kt", KT + "MainActivity.kt", KT + "BootReceiver.k
 hook(MS, '        FFI.init(this)',
      '        if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceCreate(this) // NEWDAYS: pos-create (forced options, config dir, clipboard)')
 hook(MS, '        super.onStartCommand(intent, flags, startId)',
-     '        if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand() // NEWDAYS: pos-headless-start (never the MediaProjection consent, P2)')
+     '        if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand(this) // NEWDAYS: pos-headless-start (never the MediaProjection consent, P2)')
+replace_line(MS, '        FFI.startServer(configPath, homePath, "")',
+             '        if (!BuildConfig.NEWDAYS_POS || ca.newdays.remote.PosService.serverAllowed) FFI.startServer(configPath, homePath, "") // NEWDAYS: pos-fail-closed (no server unless the forced options hold)')
+hook(MS, '    override fun onDestroy() {',
+     '        if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceDestroy() // NEWDAYS: pos-destroy (remove the chat window)')
 hook(MS, '    private fun requestMediaProjection(recovery: Boolean = false) {',
      '        if (BuildConfig.NEWDAYS_POS) return // NEWDAYS: P2-service (no MediaProjection consent in pos)')
 hook(MS, '    fun rustSetByName(name: String, arg1: String, arg2: String) {',
@@ -392,7 +401,7 @@ replace_line(MS, '                            voiceCallRequestNotification(id, "
 # MainActivity: clipboard manager without the UI; start the service when the app opens; no consent (P2); refuse every
 # prompting channel method (P2-P7, P9); no floating window (P10).
 hook(MA, '            get() = _rdClipboardManager;',
-     '        fun newdaysEnsureClipboard(ctx: Context) { if (_rdClipboardManager == null) { _rdClipboardManager = RdClipboardManager(ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager); FFI.setClipboardManager(_rdClipboardManager!!) } } // NEWDAYS: clipboard-without-ui (pos)')
+     '        fun newdaysSetClipboardManager(m: RdClipboardManager) { _rdClipboardManager = m } // NEWDAYS: clipboard-setter (pos; logic in ca.newdays.remote.PosService)')
 hook(MA, '        super.onCreate(savedInstanceState)',
      '        if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.ensureRunning(this) // NEWDAYS: pos-start-on-open')
 hook(MA, '    private fun requestMediaProjection() {',
@@ -418,8 +427,7 @@ for path, line in HOOKS + REPLACED:
 for path, text in BLOCKS:
     if _read(path).replace("\r\n", "\n").count(text.replace("\r\n", "\n")) != 1:
         fail("%s: Newdays block missing or duplicated" % path)
-for path, original in ((MS, '        notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {'),
-                       (MA, '        if (!disableFloatingWindow && MainService.isReady) {')):
+for path, original in ORIGINALS:
     if re.search(r'(?m)^' + re.escape(original) + r'\r?$', _read(path)):
         fail("%s: unpatched line left: %s" % (path, original.strip()[:70]))
 

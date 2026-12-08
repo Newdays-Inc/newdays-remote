@@ -8,7 +8,8 @@
 // is not shown and nothing is requested (s14.2 P6).
 //
 // Focus: the window is not focusable (key events, e.g. a barcode scanner, keep going to the POS) until the merchant
-// taps the text field; a touch outside the window makes it non-focusable again.
+// taps the text field. It gives focus back (FLAG_NOT_FOCUSABLE on again, keyboard hidden) after every send (button or
+// keyboard action), on X, on BACK, when the keyboard is hidden, and on a touch outside the window.
 // The message text is never logged.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.chat
@@ -24,9 +25,11 @@ import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -46,8 +49,7 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
     private var list: LinearLayout? = null
     private var scroll: ScrollView? = null
     private var input: EditText? = null
-
-    val isShown: Boolean get() = root != null
+    private var imeWasVisible = false
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
@@ -90,6 +92,7 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
             Log.w(TAG, "chat window remove failed: ${e.javaClass.simpleName}")
         }
         root = null
+        imeWasVisible = false
         params = null
         list = null
         scroll = null
@@ -118,7 +121,7 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
             title = PosPolicy.APP_NAME
         }
 
-        val panel = LinearLayout(ctx).apply {
+        val panel = Panel().apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(NewdaysColors.PAPER, 16).apply { setStroke(dp(1), NewdaysColors.SUN_DEEP) }
             clipToOutline = true
@@ -139,13 +142,18 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
             typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(TextView(ctx).apply {
-            text = "✕"
+            // Plain "X" (no glyph that a POS system font may lack).
+            text = "X"
             contentDescription = "Close"
             setTextColor(NewdaysColors.PAPER)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(4), dp(12), dp(4))
-            setOnClickListener { hide() }
+            setOnClickListener {
+                setWindowFocusable(false, null)
+                hide()
+            }
         })
         header.setOnTouchListener(DragListener())
         panel.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -166,7 +174,7 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
             setBackgroundColor(NewdaysColors.DAWN_TOP)
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        val field = EditText(ctx).apply {
+        val field = Field().apply {
             hint = "Type a reply"
             setHintTextColor(NewdaysColors.INK_SOFT)
             setTextColor(NewdaysColors.INK)
@@ -212,6 +220,15 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
             if (e.action == MotionEvent.ACTION_OUTSIDE) setWindowFocusable(false, null)
             false
         }
+        // The keyboard was hidden (any way): give key focus back to the POS.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            panel.setOnApplyWindowInsetsListener { v, insets ->
+                val imeVisible = insets.isVisible(WindowInsets.Type.ime())
+                if (imeWasVisible && !imeVisible) v.post { setWindowFocusable(false, null) }
+                imeWasVisible = imeVisible
+                v.onApplyWindowInsets(insets)
+            }
+        }
 
         wm.addView(panel, lp)
         root = panel
@@ -224,9 +241,12 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
     private fun send() {
         val field = input ?: return
         val text = field.text?.toString().orEmpty()
-        if (text.isBlank()) return
-        field.setText("")
-        onSend(text)
+        if (text.isNotBlank()) {
+            field.setText("")
+            onSend(text)
+        }
+        // After a send (or an empty one) the scanner and keys go back to the POS.
+        setWindowFocusable(false, null)
     }
 
     private fun setWindowFocusable(focusable: Boolean, focusView: View?) {
@@ -281,6 +301,27 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
             })
         }
         scroll?.post { scroll?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /** Root view: BACK while the window has focus gives focus back to the POS (the window stays). */
+    private inner class Panel : LinearLayout(ctx) {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_UP) setWindowFocusable(false, null)
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+    }
+
+    /** Reply field: BACK that closes the keyboard also gives focus back to the POS. */
+    private inner class Field : EditText(ctx) {
+        override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                post { setWindowFocusable(false, null) }
+            }
+            return super.onKeyPreIme(keyCode, event)
+        }
     }
 
     private inner class DragListener : View.OnTouchListener {

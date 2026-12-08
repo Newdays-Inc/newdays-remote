@@ -86,35 +86,53 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
   no accessibility service, no mediaProjection/microphone service type (the pos manifest overlay
   `flutter/android/app/src/pos/AndroidManifest.xml` removes them). Options are locked at service start:
   `approve-mode=password`, `verification-method=use-permanent-password`, file transfer off, clipboard on, audio off,
-  direct IP off. Screen capture is `none` until wave 5.5 (SUNMI); pos never falls back to the MediaProjection consent.
+  direct IP off (and keyboard on, for wave 5.5). **Fail closed**: the locks are read back before the server starts;
+  if any does not hold, the server is not started and the service stops. Screen capture is `none` until wave 5.5
+  (SUNMI); pos never falls back to the MediaProjection consent. The service is sticky (Android restarts it after a
+  low-memory kill) and also restarts on boot, after an update and when the app opens.
 * **Chat in pos**: upstream's chat window lives in the Flutter UI, which is not running while the merchant is in the
   POS app, so pos shows its own small chat window (`ca.newdays.remote.chat.ChatOverlay`, a system overlay in the
   Newdays colours) when the supporter sends a message. It needs the "display over other apps" permission, which the
-  SUNMI profile grants (wave 5.4); without it the message is dropped silently, never a prompt.
-* Every pos behaviour is a one-line `// NEWDAYS` hook guarded by `BuildConfig.NEWDAYS_POS` (Kotlin) or `isNewdaysPos`
-  (Dart), applied by `apply-config.sh`; the code itself lives in new files: `flutter/android/app/src/main/kotlin/ca/newdays/remote/`,
+  SUNMI profile grants (wave 5.4); without it the message is dropped silently, never a prompt. The window takes key
+  focus only while the merchant types; after a send, X, BACK or hiding the keyboard, keys and the barcode scanner go
+  back to the POS.
+* Every pos behaviour is reached through a `// NEWDAYS` hook in an upstream file, applied by `apply-config.sh`:
+  mostly one inserted line, some upstream lines replaced in place by a guarded version (listed in
+  `newdays/MODIFICATIONS.md`), and one marked block (the Gradle flavors). Kotlin hooks check
+  `BuildConfig.NEWDAYS_POS`, Dart checks `isNewdaysPos` (true with `--flavor pos` or `--dart-define=NEWDAYS_POS=true`;
+  CI passes both). The code itself lives in new files: `flutter/android/app/src/main/kotlin/ca/newdays/remote/`,
   `flutter/android/app/src/pos/`, `flutter/lib/newdays/`, `src/newdays.rs`. Prompt-by-prompt map (P1-P11):
   `newdays/MODIFICATIONS.md`.
 * **Testing pos before wave 5.3** (no password provider yet): pos has no password screen and requires the permanent
   password. Install dev, set a permanent password from the Share screen menu, then install pos over it (same package
   and key: the config and password stay). Without a permanent password nobody can connect to pos.
 * Branding: `newdays/config/branding.env` (app name, colours; the Dart and Kotlin colours are checked against it).
-  The logo (`flutter/assets/newdays_logo.svg`, from the website footer) and the launcher icon
-  (`newdays/gen_icons.py`) are placeholders: replace the files, keep the names.
-* Tests: `flutter/test/newdays/` (Support screen, colours), `flutter/android/app/src/test/` (JUnit: chat state,
-  pos policy). CI also checks the built pos manifest (LAUNCHER present; no accessibility service, InputService,
-  floating window, RECORD_AUDIO or mediaProjection type) and that dev keeps the stock declarations.
+  The logo (`flutter/assets/newdays_logo.svg`, the website footer logo with the wordmark outlined to paths, Plus
+  Jakarta Sans, SIL OFL 1.1) and the launcher icon (`newdays/gen_icons.py`) are placeholders: replace the files, keep
+  the names; keep the logo free of `<text>` (the test fails otherwise). `*svg` is git-ignored upstream: add a new
+  logo with `git add -f`.
+* Tests: `flutter/test/newdays/` (Support screen, logo asset, colours), `flutter/test/newdays_pos/` (run with the pos
+  dart-define), `flutter/android/app/src/test/` (JUnit: chat state, pos policy incl. the fail-closed decision, event
+  parsing). **On every PR** the unit job runs these, the dry run (twice: the second run must change nothing) and the
+  merged manifests of both flavors (`newdays/check_manifest.py`: pos has LAUNCHER and no accessibility service,
+  InputService, floating window, RECORD_AUDIO or mediaProjection type; dev keeps the stock declarations). **PRs build
+  no APK** (that needs the secrets): the built APKs' manifests are checked again with aapt2 on `workflow_dispatch`
+  and tags only.
 
 ## Running a build
 
 ```
 gh workflow run newdays-android.yml
 gh run watch
-gh run download <run-id> -n newdays-remote-DEV-build-<versionName>   # kept 7 days; holds the DEV and POS APKs
+gh run download <run-id> -n newdays-remote-DEV-build-<versionName>   # kept 7 days
 sha256sum -c SHA256SUMS
 # Git Bash; the passphrase lives in a file outside the repo:
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in X.apk.enc -out X.apk -pass file:/f/dev/keys/newdays-remote-artifact.pass
 ```
+
+The artifact keeps its old name `newdays-remote-DEV-build-<versionName>` (dev-signed) but now holds **both**
+encrypted APKs, `newdays-remote-DEV-...-arm64.apk.enc` (stock UI) and `newdays-remote-POS-...-arm64.apk.enc` (Newdays
+Support), with one `SHA256SUMS`.
 
 Version: `versionCode = major*1_000_000 + minor*10_000 + patch*100 + VERSION_REV`, `versionName = <upstream>-nd.<rev>`.
 

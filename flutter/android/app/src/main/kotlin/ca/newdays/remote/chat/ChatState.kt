@@ -49,6 +49,13 @@ class ChatState(private val maxMessages: Int = DEFAULT_MAX_MESSAGES) {
     }
 
     /** A session ended. Returns true when it was the last one: the window must close and the chat is cleared. */
+    /** Forget every session and message (the service is going away). */
+    fun clear() {
+        sessions.clear()
+        messageList.clear()
+        replyTarget = null
+    }
+
     fun onRemoved(connId: Int): Boolean {
         sessions.remove(connId)
         if (replyTarget == connId) replyTarget = null

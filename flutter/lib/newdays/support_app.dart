@@ -11,8 +11,12 @@ import 'package:flutter/services.dart' show appFlavor;
 import 'support_screen.dart';
 import 'theme.dart';
 
-/// True in the APK built with `flutter build apk --flavor pos` (Flutter passes the flavor as [appFlavor]).
-bool get isNewdaysPos => appFlavor == 'pos';
+/// Compile-time signal: CI builds the pos APK with `--dart-define=NEWDAYS_POS=true` as well as `--flavor pos`.
+const bool kNewdaysPosDefine = bool.fromEnvironment('NEWDAYS_POS');
+
+/// True in the pos APK. Two independent signals, either is enough: the dart-define above, and the flavor Flutter
+/// passes at runtime as [appFlavor] (`flutter build apk --flavor pos`).
+bool get isNewdaysPos => kNewdaysPosDefine || appFlavor == 'pos';
 
 Future<void> runNewdaysSupportApp() async {
   WidgetsFlutterBinding.ensureInitialized();

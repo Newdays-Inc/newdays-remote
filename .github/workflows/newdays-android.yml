@@ -50,7 +50,9 @@ jobs:
         run: grep -E '^[A-Z_]+=' newdays/config/upstream.env >> "$GITHUB_ENV"
 
       - name: Static checks of the build scripts
-        run: bash -n newdays/apply-config.sh
+        run: |
+          bash -n newdays/apply-config.sh
+          python3 -m py_compile newdays/check_manifest.py
 
       # Dry run with PLACEHOLDER values: proves every edit target still exists in the pinned tree. PRs need no
       # variables or secrets. Nothing is printed except the script's own summary lines.
@@ -60,7 +62,24 @@ jobs:
           # Relay differs from the rendezvous host so the check below catches swapped values.
           NEWDAYS_RELAY_HOST: relay.example.com
           NEWDAYS_RS_PUB_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-        run: newdays/apply-config.sh
+        run: |
+          set -o pipefail
+          newdays/apply-config.sh
+          # Idempotent: a second run must leave the patched tree byte-identical (tracked, untracked and submodule).
+          snap() {
+            git status --porcelain=v1 --untracked-files=all
+            git diff --binary | sha256sum
+            git -C libs/hbb_common diff --binary | sha256sum
+            git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum
+          }
+          before="$(snap)"
+          newdays/apply-config.sh > /dev/null
+          after="$(snap)"
+          if [ "$before" != "$after" ]; then
+            diff <(echo "$before") <(echo "$after") | head -n 20
+            echo "::error::apply-config.sh is not idempotent: a second run changed the tree"; exit 1
+          fi
+          echo "second run: tree unchanged"
 
       # The server lock must be in the patched tree (placeholder values only, so printing them would be harmless,
       # but the checks stay quiet anyway). apply-config.sh also self-checks in every real build.
@@ -158,7 +177,7 @@ jobs:
           need "$gr" 'dev { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "false" }' "dev flavor missing"
           need "$gr" 'pos { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "true" }' "pos flavor missing"
           need "$gr" '// NEWDAYS: flavors end' "flavors block not closed"
-          need "$gr" "testImplementation 'junit:junit:4.13.2' // NEWDAYS" "junit for the JVM tests missing"
+          need "$gr" "testImplementation 'junit:junit:4.13.2'; testImplementation 'org.json:json:20240303' // NEWDAYS" "junit / org.json for the JVM tests missing"
           need src/lib.rs '#[cfg(target_os = "android")] mod newdays; // NEWDAYS' "src/newdays.rs not registered in src/lib.rs"
           after src/flutter.rs '        fn new_message(&self, id: i32, text: String) {' \
             'crate::newdays::on_chat_message(id, &text); // NEWDAYS' "chat messages not forwarded to MainService (pos chat window)"
@@ -167,7 +186,11 @@ jobs:
           after "$kt/MainService.kt" '        FFI.init(this)' \
             'if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceCreate(this) // NEWDAYS' "pos forced options / config dir / clipboard hook missing"
           after "$kt/MainService.kt" '        super.onStartCommand(intent, flags, startId)' \
-            'if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand() // NEWDAYS' "P2/headless start: pos onStartCommand hook missing"
+            'if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand(this) // NEWDAYS' "P2/headless start: pos onStartCommand hook missing"
+          need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS || ca.newdays.remote.PosService.serverAllowed) FFI.startServer(configPath, homePath, "") // NEWDAYS' "pos fail-closed: FFI.startServer not guarded by the option read-back"
+          [ "$(grep -c 'FFI.startServer(' "$kt/MainService.kt" || true)" = 1 ] || err "MainService.kt: FFI.startServer called more than once (fail-closed guard bypassed?)"
+          after "$kt/MainService.kt" '    override fun onDestroy() {' \
+            'if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceDestroy() // NEWDAYS' "pos onDestroy (chat window removal) hook missing"
           after "$kt/MainService.kt" '    private fun requestMediaProjection(recovery: Boolean = false) {' \
             'if (BuildConfig.NEWDAYS_POS) return // NEWDAYS' "P2: MainService.requestMediaProjection not blocked in pos"
           after "$kt/MainService.kt" '    fun rustSetByName(name: String, arg1: String, arg2: String) {' \
@@ -179,7 +202,7 @@ jobs:
           need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS) loginRequestNotification(id, type, username, peerId) // NEWDAYS' "P8: accept-prompt notification still posted in pos"
           need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS) voiceCallRequestNotification(id, "Voice Call Request", username, peerId) // NEWDAYS' "P11: voice call prompt still posted in pos"
           after "$kt/MainActivity.kt" '            get() = _rdClipboardManager;' \
-            'fun newdaysEnsureClipboard(ctx: Context) {' "clipboard manager without the UI (pos) missing"
+            'fun newdaysSetClipboardManager(m: RdClipboardManager) { _rdClipboardManager = m } // NEWDAYS' "clipboard setter for the pos service missing"
           after "$kt/MainActivity.kt" '        super.onCreate(savedInstanceState)' \
             'if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.ensureRunning(this) // NEWDAYS' "pos service start on app open missing"
           after "$kt/MainActivity.kt" '    private fun requestMediaProjection() {' \
@@ -200,11 +223,28 @@ jobs:
           need "$pm" 'android:foregroundServiceType="specialUse"' "pos MainService type is not specialUse only"
           need "$pm" '<action android:name="android.intent.action.MY_PACKAGE_REPLACED" />' "pos does not start after an update"
           need "$pm" 'android:name="android.permission.RECORD_AUDIO" tools:node="remove"' "P11: RECORD_AUDIO not removed in pos"
-          # Zero prompts, statically: our own code never asks for a permission, a settings screen or the consent.
-          if grep -rnE 'requestPermissions|XXPermissions|ACTION_MANAGE_OVERLAY_PERMISSION|ACTION_ACCESSIBILITY_SETTINGS|createScreenCaptureIntent|REQUEST_IGNORE_BATTERY|Toast\.|AlertDialog|showDialog' \
-               flutter/android/app/src/main/kotlin/ca flutter/lib/newdays; then
-            err "Newdays code contains a prompt or permission request (s14.2)"
-          fi
+          # Zero prompts, statically: our own code never asks for a permission, opens a settings screen or another
+          # activity, or shows a dialog, sheet, snackbar or toast. Allowed hits must be listed (file:fixed text).
+          zp_dirs=(flutter/android/app/src/main/kotlin/ca flutter/lib/newdays)
+          for d in "${zp_dirs[@]}"; do [ -d "$d" ] || err "zero-prompt check: $d missing"; done
+          zp_pat='requestPermissions|XXPermissions|permission_handler|ACTION_MANAGE_OVERLAY_PERMISSION|ACTION_ACCESSIBILITY_SETTINGS|Settings\.ACTION_|createScreenCaptureIntent|REQUEST_IGNORE_BATTERY|startActivity|Toast\.|AlertDialog|showDialog|showModalBottomSheet|SnackBar'
+          zp_allow=()   # e.g. 'flutter/lib/newdays/x.dart:startActivity' (none today)
+          set +e; zp_hits="$(grep -rnE "$zp_pat" "${zp_dirs[@]}")"; zp_rc=$?; set -e
+          if [ "$zp_rc" -gt 1 ]; then err "zero-prompt grep failed (exit $zp_rc)"; fi
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            ok=0
+            for a in "${zp_allow[@]}"; do
+              f="${a%%:*}"; t="${a#*:}"
+              if [[ "$line" == "$f":* && "$line" == *"$t"* ]]; then ok=1; fi
+            done
+            [ "$ok" = 1 ] || err "Newdays code contains a prompt, permission request or activity start (s14.2): $line"
+          done <<<"$zp_hits"
+          # pos launch background = COLOR_PAPER.
+          paper="$(sed -n 's/^COLOR_PAPER="\(#[0-9A-Fa-f]\{6\}\)"$/\1/p' newdays/config/branding.env)"
+          for lb in flutter/android/app/src/pos/res/drawable/launch_background.xml flutter/android/app/src/pos/res/drawable-v21/launch_background.xml; do
+            grep -qF "android:color=\"$paper\"" "$lb" || err "$lb: launch background is not COLOR_PAPER ($paper)"
+          done
           # Colours: branding.env, the Dart theme and the Kotlin colours agree (s14.3).
           for c in PAPER DAWN_TOP SUN SUN_DEEP INK INK_SOFT CORAL; do
             hex="$(sed -n "s/^COLOR_$c=\"#\([0-9A-Fa-f]\{6\}\)\"$/\1/p" newdays/config/branding.env | tr a-f A-F)"
@@ -263,11 +303,31 @@ jobs:
       # not ours to gate on.
       - name: Flutter tests (Newdays)
         working-directory: flutter
-        run: flutter test test/newdays
+        run: |
+          flutter test test/newdays
+          # The pos build's --dart-define=NEWDAYS_POS=true must turn the Support app on (second signal, besides the flavor).
+          flutter test --dart-define=NEWDAYS_POS=true test/newdays_pos
 
-      # The JUnit tests of ca.newdays.remote run in the android job ("Gradle JVM unit tests (release build tree)"):
-      # any Gradle task of :app first compiles the whole Dart app, which needs the generated bridge files and
-      # upstream's Flutter patch that only that job has.
+      # On every PR too: JUnit of ca.newdays.remote (pos debug only: the code is flavor-independent) and the merged
+      # manifests of both flavors from the dry-run tree. The Dart compile is skipped (-x): it needs the generated
+      # bridge files and upstream's Flutter patch (android job only), and neither the Kotlin nor the manifests use it.
+      # The built APKs' manifests are checked again with aapt2 in the android job.
+      - name: JUnit (pos) and merged manifests (dry-run tree)
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          cd flutter
+          # Generates the Gradle wrapper and local.properties (not committed upstream).
+          flutter build apk --config-only
+          cd android
+          ./gradlew --no-daemon :app:testPosDebugUnitTest :app:processPosDebugManifest :app:processDevDebugManifest \
+            -x :app:compileFlutterBuildPosDebug -x :app:compileFlutterBuildDevDebug
+          cd "$GITHUB_WORKSPACE"
+          for flavor in pos dev; do
+            m="$(find flutter/build/app/intermediates -path "*merged_manifests*${flavor}Debug*" -name AndroidManifest.xml | head -n 1)"
+            [ -n "$m" ] || { echo "::error::merged manifest for ${flavor}Debug not found"; exit 1; }
+            python3 newdays/check_manifest.py "$flavor" "$m"
+          done
 
   # ---------------------------------------------------------------------------------------------------------------
   bridge:
@@ -572,7 +632,10 @@ jobs:
           cd flutter
           mkdir -p "$GITHUB_WORKSPACE/out"
           for flavor in dev pos; do
-            flutter build apk --release --flavor "$flavor" --target-platform android-arm64 \
+            # pos: also the compile-time signal (lib/newdays/support_app.dart isNewdaysPos = define || flavor).
+            defines=()
+            if [ "$flavor" = pos ]; then defines=(--dart-define=NEWDAYS_POS=true); fi
+            flutter build apk --release --flavor "$flavor" --target-platform android-arm64 "${defines[@]}" \
               --build-number "$NEWDAYS_VERSION_CODE" --build-name "$NEWDAYS_VERSION_NAME"
             up="$(tr a-z A-Z <<<"$flavor")"
             cp "build/app/outputs/flutter-apk/app-${flavor}-release.apk" \
@@ -651,15 +714,6 @@ jobs:
           [ "$(num "$dfgs")" = "$((0x400000a0))" ] || err "dev: MainService foregroundServiceType is not specialUse|mediaProjection|microphone: $dfgs"
           exit "$fail"
 
-      # JUnit tests of ca.newdays.remote (both flavors), on the tree that just built the APKs.
-      - name: Gradle JVM unit tests (release build tree)
-        env:
-          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
-        run: |
-          export PATH="$JAVA_HOME/bin:$PATH"
-          cd flutter/android
-          ./gradlew --no-daemon :app:testDevReleaseUnitTest :app:testPosReleaseUnitTest
-
       # Public repo: artifacts are downloadable by any signed-in user and the APK contains the server address.
       # Only the encrypted file and the hash of the ENCRYPTED file are uploaded. Never the plaintext, never its hash.
       - name: Encrypt APKs
@@ -667,6 +721,7 @@ jobs:
           ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
         run: |
           set +x
+          set -o pipefail
           if [ -z "$ARTIFACT_PASSPHRASE" ]; then echo "::error::secret ARTIFACT_PASSPHRASE is not set"; exit 1; fi
           if [ "${#ARTIFACT_PASSPHRASE}" -lt 32 ]; then echo "::error::secret ARTIFACT_PASSPHRASE is shorter than 32 characters"; exit 1; fi
           mkdir -p upload
@@ -674,6 +729,8 @@ jobs:
             F="newdays-remote-${up}-${NEWDAYS_VERSION_NAME}-arm64.apk"
             openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "out/$F" -out "upload/$F.enc" -pass env:ARTIFACT_PASSPHRASE
           done
+          n="$(find upload -maxdepth 1 -name '*.apk.enc' | wc -l)"
+          [ "$n" = 2 ] || { echo "::error::expected 2 encrypted APKs (DEV, POS), found $n"; exit 1; }
           (cd upload && sha256sum ./*.apk.enc | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS)
 
       # One artifact with both encrypted APKs (dev = stock UI, pos = Newdays Support app; same package, same dev key).

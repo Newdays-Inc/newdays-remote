@@ -39,11 +39,33 @@ class PosPolicyTest {
         assertTrue(PosPolicy.shouldStartOn("android.intent.action.BOOT_COMPLETED"))
         assertTrue(PosPolicy.shouldStartOn("android.intent.action.QUICKBOOT_POWERON"))
         assertTrue(PosPolicy.shouldStartOn("android.intent.action.MY_PACKAGE_REPLACED"))
-        assertTrue(PosPolicy.shouldStartOn("com.carriez.flutter_hbb.DEBUG_BOOT_COMPLETED"))
+        // Upstream's adb debug action is not a start action in pos.
+        assertFalse(PosPolicy.shouldStartOn("com.carriez.flutter_hbb.DEBUG_BOOT_COMPLETED"))
         assertFalse(PosPolicy.shouldStartOn(null))
         assertFalse(PosPolicy.shouldStartOn(""))
         assertFalse(PosPolicy.shouldStartOn("android.intent.action.PACKAGE_REPLACED"))
         assertFalse(PosPolicy.shouldStartOn("android.intent.action.SCREEN_ON"))
+    }
+
+    @Test
+    fun locksHoldWhenEveryForcedOptionReadsBack() {
+        assertTrue(PosPolicy.locksHold { options[it] })
+    }
+
+    @Test
+    fun locksFailClosedOnAnyMismatch() {
+        // The accept prompt would come back: approve-mode not password.
+        assertFalse(PosPolicy.locksHold { if (it == "approve-mode") "click" else options[it] })
+        assertFalse(PosPolicy.locksHold { if (it == "approve-mode") "" else options[it] })
+        // Temporary password allowed.
+        assertFalse(PosPolicy.locksHold { if (it == "verification-method") "use-both-passwords" else options[it] })
+        // File transfer on (folder picker path).
+        assertFalse(PosPolicy.locksHold { if (it == "enable-file-transfer") "Y" else options[it] })
+        // JNI read failed.
+        assertFalse(PosPolicy.locksHold { if (it == "verification-method") null else options[it] })
+        assertFalse(PosPolicy.locksHold { null })
+        // Nothing locked at all (lockOption missing): stock defaults read back.
+        assertFalse(PosPolicy.locksHold { "" })
     }
 
     @Test

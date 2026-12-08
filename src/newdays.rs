@@ -11,13 +11,24 @@
 use hbb_common::{config, log};
 use jni::{
     objects::{JObject, JString},
-    sys::jint,
+    sys::{jint, jstring},
     JNIEnv,
 };
 
+/// JSON payload of the `newdays_chat` event, parsed by ca.newdays.remote.PosEvents (shape tested in PosEventsTest;
+/// no Rust test: this module is Android-only and CI has no cargo test target for the main crate).
+fn chat_payload(id: i32, text: &str) -> String {
+    serde_json::json!({ "id": id, "text": text }).to_string()
+}
+
+/// JSON payload of the `newdays_remove_connection` event.
+fn remove_payload(id: i32) -> String {
+    serde_json::json!({ "id": id }).to_string()
+}
+
 /// A chat message from the supporter of session `id` (FlutterHandler::new_message).
 pub(crate) fn on_chat_message(id: i32, text: &str) {
-    let json = serde_json::json!({ "id": id, "text": text }).to_string();
+    let json = chat_payload(id, text);
     if let Err(e) = scrap::android::call_main_service_set_by_name("newdays_chat", Some(&json), None) {
         log::debug!("newdays_chat not delivered: {}", e);
     }
@@ -25,7 +36,7 @@ pub(crate) fn on_chat_message(id: i32, text: &str) {
 
 /// Session `id` ended (FlutterHandler::remove_connection).
 pub(crate) fn on_remove_connection(id: i32) {
-    let json = serde_json::json!({ "id": id }).to_string();
+    let json = remove_payload(id);
     if let Err(e) =
         scrap::android::call_main_service_set_by_name("newdays_remove_connection", Some(&json), None)
     {
@@ -80,3 +91,29 @@ pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_sendChat(
     }
     crate::ui_cm_interface::send_chat(conn_id, text);
 }
+
+/// ca.newdays.remote.NewdaysNative.getOption(key): the locked value of `key` in OVERWRITE_SETTINGS, or null when it is
+/// not locked. Used to verify the locks before the server starts (fail closed). Reads only OVERWRITE_SETTINGS on
+/// purpose: Config::get_option would load CONFIG2 before FFI.startServer has set the config directory. Since
+/// Config::get_option reads OVERWRITE_SETTINGS first, a value found here is the value the core uses.
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_getOption(
+    env: JNIEnv,
+    _this: JObject,
+    key: JString,
+) -> jstring {
+    let mut env = env;
+    let key: String = match env.get_string(&key) {
+        Ok(k) => k.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let value = config::OVERWRITE_SETTINGS.read().unwrap().get(&key).cloned();
+    match value {
+        Some(v) => match env.new_string(v) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+

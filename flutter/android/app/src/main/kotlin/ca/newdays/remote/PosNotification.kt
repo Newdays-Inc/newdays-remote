@@ -13,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.carriez.flutter_hbb.MainActivity
 import com.carriez.flutter_hbb.R
@@ -55,11 +56,20 @@ object PosNotification {
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentIntent(PendingIntent.getActivity(service, 0, open, piFlags))
             .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // specialUse only: never mediaProjection or microphone in pos (s7.1).
-            service.startForeground(PosPolicy.NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            service.startForeground(PosPolicy.NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // specialUse only: never mediaProjection or microphone in pos (s7.1).
+                service.startForeground(PosPolicy.NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                service.startForeground(PosPolicy.NOTIFICATION_ID, notification)
+            }
+        } catch (e: RuntimeException) {
+            // E.g. ForegroundServiceStartNotAllowedException when Android restarts the START_STICKY service from the
+            // background (Android 12+). Never crash the process; the service then runs as a background service until
+            // Android stops it, and boot, update or opening the app starts it again. Class name only, no details.
+            Log.w(TAG, "startForeground refused: ${e.javaClass.simpleName}")
         }
     }
+
+    private const val TAG = "NewdaysPos"
 }

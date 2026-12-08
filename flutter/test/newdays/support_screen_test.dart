@@ -2,6 +2,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_hbb/newdays/support_app.dart';
 import 'package:flutter_hbb/newdays/support_screen.dart';
 import 'package:flutter_hbb/newdays/theme.dart';
@@ -116,9 +117,39 @@ void main() {
     expect(find.byType(SupportScreen), findsOneWidget);
   });
 
-  test('flavor flag is off in tests (no --flavor)', () {
+  test('flavor flag is off in tests (no --flavor, no dart-define)', () {
+    expect(kNewdaysPosDefine, isFalse);
     expect(isNewdaysPos, isFalse);
   });
+
+  test(
+    'logo asset is bundled, parses and is outlined (no font-dependent text)',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      // Through the asset bundle, so a missing pubspec entry or file fails too.
+      final svg = await rootBundle.loadString(kNewdaysLogoAsset);
+      expect(svg, contains('<svg'));
+      expect(
+        svg,
+        isNot(contains('<text')),
+        reason: 'wordmark must be paths: <text> renders with the device font',
+      );
+      expect(svg, isNot(contains('<tspan')));
+      expect(
+        RegExp('<path ').allMatches(svg).length,
+        greaterThanOrEqualTo(3),
+        reason: 'sun arc + "new" + "days"',
+      );
+      // The wordmark colours of the website: ink "new", coral "days".
+      expect(svg, contains('fill="#0E2038"'));
+      expect(svg, contains('fill="#FF5A4D"'));
+      // flutter_svg can parse it (a broken file throws here).
+      final loader = SvgStringLoader(svg);
+      final info = await vg.loadPicture(loader, null);
+      expect(info.size.width, greaterThan(0));
+      info.picture.dispose();
+    },
+  );
 
   test('colours match the spec and newdays/config/branding.env', () {
     expect(NewdaysColors.paper, const Color(0xFFFFFBF6));

@@ -115,4 +115,15 @@ class ChatStateTest {
         s.onIncoming(1, "b")
         assertEquals(1, snapshot.size)
     }
+
+    @Test
+    fun clearForgetsEverything() {
+        val s = ChatState()
+        s.onAuthorized(1, false)
+        s.onIncoming(1, "a")
+        s.clear()
+        assertEquals(0, s.messages.size)
+        assertEquals(false, s.hasSession)
+        assertEquals(null, s.onReply("x"))
+    }
 }
