@@ -349,6 +349,8 @@ for f in ("src/newdays.rs",
           _KR + "input/InjectInputSink.kt", _KR + "input/PointerMapper.kt", _KR + "input/KeyPlan.kt",
           _KR + "input/InjectQueue.kt", _KR + "input/InjectOutcome.kt",
           _KR + "input/NewdaysInput.kt", "flutter/android/app/src/dev/AndroidManifest.xml",
+          _KR + "overlay/MouseRouter.kt", _KR + "overlay/OverlayModel.kt", _KR + "overlay/OverlayLifecycle.kt",
+          _KR + "overlay/OverlayView.kt", _KR + "overlay/NewdaysOverlay.kt",
           "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
           "flutter/lib/newdays/theme.dart", "flutter/lib/newdays/report_api.dart", "flutter/lib/newdays/report_screen.dart",
           "flutter/lib/newdays/primary_button.dart",
@@ -548,6 +550,19 @@ CONN = "src/server/connection.rs"
 hook(CONN, '    fn validate_password(&mut self, allow_permanent_password: bool) -> bool {',
      '        #[cfg(target_os = "android")] { if password::permanent_enabled() && crate::newdays::rotation_grace_accepts(&self.hash.salt, |h1| self.verify_h1(h1)) { self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword); return true; } } // NEWDAYS: rotation-grace (PHASE5 s4.4: the previous password, kept as its salted hash, until finishRotation, at most 24 h)')
 
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 5.4: the supporter overlay (spec PHASE5 s6; code: ca.newdays.remote.overlay), both flavors. The mouse router runs
+# inside NewdaysInput (the existing input-touch / input-mouse lines), so no input hook changes. MainService: observe the
+# authorized session starts (add_connection) and every session end (newdays_remove_connection) right after the pos
+# events hook (pos consumes only chat there), the end of all screen sessions (stop_capture, after the capture hook) and
+# the service's end (after the control-service-stop line). Chained after existing hooks (their anchors carry them).
+hook(MS, '        if (BuildConfig.NEWDAYS_POS && ca.newdays.remote.PosService.onRustSetByName(this, name, arg1)) return // NEWDAYS: pos-events (chat window, sessions)',
+     '        ca.newdays.remote.overlay.NewdaysOverlay.onRustEvent(this, name, arg1) // NEWDAYS: overlay-session-events (show the overlay while a session is authorized)')
+hook(MS, '                ca.newdays.remote.capture.NewdaysCapture.onSessionsEnded() // NEWDAYS: capture-sessions-ended (every session ended: retry the mirror and re-decide input next time)',
+     '                ca.newdays.remote.overlay.NewdaysOverlay.onAllSessionsEnded() // NEWDAYS: overlay-sessions-ended (no screen session left: remove the overlay and its ink)')
+hook(MS, '        ca.newdays.remote.control.NewdaysControl.onServiceStop() // NEWDAYS: control-service-stop (serverRunning false)',
+     '        ca.newdays.remote.overlay.NewdaysOverlay.onServiceStop() // NEWDAYS: overlay-service-stop (no overlay window outlives the service)')
+
 # Self-check: every hook, block and replaced line is present exactly once.
 for path, line in HOOKS + REPLACED:
     if _read(path).replace("\r\n", "\n").count(line + "\n") != 1:
@@ -606,8 +621,8 @@ print("server config applied (3 values set, locked: %s; local: %s; built-in: %s;
       "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
-print("wave 5.2/5.5/5.9/5.3 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, "
+print("wave 5.2/5.5/5.9/5.3/5.4 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, "
       "zero prompts, headless start, minimal notification, native chat window; both: SUNMI mirror capture and injected "
-      "input when granted, Report an issue, device password, rotation grace and ControlProvider; certificate pin %s)"
+      "input when granted, Report an issue, device password, rotation grace and ControlProvider, supporter overlay; certificate pin %s)"
       % (len(HOOKS), len(REPLACED), len(BLOCKS), "set" if OWN_CERT else "EMPTY (hand-off fails closed)"))
 PY

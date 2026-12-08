@@ -119,7 +119,8 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
   parsing, and since wave 5.5 the capture/input policy, the capture and input lifecycles, the frame check, the
   pointer and key mapping; since wave 5.3 the password generator, the rotation state machine, the sealed password
   store, the provider's argument and caller checks, plus `cargo test` of `newdays/auth`; since wave 5.9 the report text golden vectors, the pending-reports store, the hand-off
-  bridge, the sender and the retry triggers); since wave 5.9 also `flutter/test/newdays/report_screen_test.dart`. **On every PR** the unit job runs these, the dry run (twice: the second run must change
+  bridge, the sender and the retry triggers; since wave 5.4 the mouse router, the overlay model, its session
+  lifecycle and show-taps, and the overlay choice); since wave 5.9 also `flutter/test/newdays/report_screen_test.dart`. **On every PR** the unit job runs these, the dry run (twice: the second run must change
   nothing) and the
   merged manifests of both flavors (`newdays/check_manifest.py`: pos has LAUNCHER and no accessibility service,
   InputService, floating window, RECORD_AUDIO or mediaProjection type; dev keeps the stock declarations). **PRs build
@@ -153,7 +154,8 @@ picks the path per session:
   keeps the mirror (a dark or off screen is not a failure, and pos has nothing to fall back to).
 * **Input** (`ca.newdays.remote.input`): `InjectInputSink` maps upstream's pointer and key events (same masks and
   behaviour as upstream's accessibility `InputService`: left click/drag = touch, right click = long press, back,
-  middle click = HOME / held = RECENTS, wheel = short swipe, touch-controller pans; keys and text through
+  middle click = HOME / held = RECENTS, wheel = short swipe, touch-controller pans (since wave 5.4 the right and
+  middle buttons are the overlay tools instead and never reach the sink, below); keys and text through
   `KeyCharacterMap`) to real `MotionEvent`/`KeyEvent`s injected untargeted (hidden `InputManager.injectInputEvent`,
   through reflection; `Instrumentation` injects targeted at our own app since Android 13) on one background thread
   (queued in order; a run of drag moves collapses to the newest, so a fast drag does not lag). A
@@ -235,7 +237,8 @@ Both flavors (spec PHASE5 s4.3-s4.5; the updater's side is PHASE4 s6.1-s6.4).
   `newdays/DEVIATIONS.md` (wave 5.3).
 * `getStatus`: `sessions` = authorized incoming connections (Rust `AUTHED_CONNS`); `serverRunning` = MainService runs
   and, in pos, the forced options held; `captureMode`/`inputMode` = the path in use during a session, otherwise the path
-  the next session would take; `overlay` = `app_overlay` when "display over other apps" is granted.
+  the next session would take; `overlay` = the overlay window in use during a session, else the one the next session
+  would get (wave 5.4, below).
 * `ensureRunning` starts MainService like boot does (pos: no prompt) and waits up to 4 s; a refused background start is
   `start_not_allowed`.
 * Logs (`adb logcat -s NewdaysControl`) show method, rotationId, outcome and exception class names, never a password.
@@ -244,6 +247,38 @@ Both flavors (spec PHASE5 s4.3-s4.5; the updater's side is PHASE4 s6.1-s6.4).
 * Hooks (applied by `apply-config.sh`, asserted by the unit job): `MainService` start (`control-service-start`, after
   the report hook) and destroy (`control-service-stop`), `connection.rs` `rotation-grace`, the flavors block
   (`CONTROL_ALLOW_HARNESS`).
+
+## Supporter overlay: cursor, ping, ink, clear (wave 5.4)
+
+Both flavors (spec PHASE5 s6; code `ca.newdays.remote.overlay`).
+
+* **Mouse router** (`MouseRouter`, pure, JUnit for every row of the s6.1 table): every pointer event passes it in
+  `NewdaysInput.mouse`/`touch` (MainService `rustPointerInput`) before either input path (injection or, in dev,
+  upstream's accessibility service). Left click, drag, wheel, BACK and touch-controller events go on **unchanged**
+  (the 2026-12-08 device-verified injection is untouched). The right and middle buttons become the overlay tools and
+  never reach the POS: a quick right click = a **ping** at the cursor (replaces the stock long press; hold the left
+  button for a long press), a right-drag farther than 12 dp = **ink** (a smaller jitter still pings), a middle click
+  = **clear** all ink (replaces stock HOME/recents). A right-held move updates only the position (mask 0), so the next
+  left click lands where the cursor is.
+* **Overlay window** (`NewdaysOverlay`, one full-screen `OverlayView`): shown while at least one authorized screen
+  session exists (upstream's `add_connection`), removed with its ink at the last session end (`newdays_remove_connection`,
+  or `stop_capture` as a safety net) and with the service. Never touchable or focusable. Type
+  (`CapabilityPolicy.overlay`): dev with upstream's accessibility service = `TYPE_ACCESSIBILITY_OVERLAY` (trusted);
+  else, when "display over other apps" is granted (SUNMI Alert Window in pos; `adb shell appops set
+  ca.newdays.fleet.remote SYSTEM_ALERT_WINDOW allow` for dev) = `TYPE_APPLICATION_OVERLAY` at alpha 0.8, so Android 12+
+  lets the merchant's touches through; else `none` (the session works without it). Nothing is ever requested.
+* Visuals (placeholders, s6.3): white arrow cursor with a dark outline, hidden after 3 s idle; coral ping ring
+  (0 -> 48 dp over 800 ms, at most 3); 4 dp coral ink until a middle click or the session end, at most 200 strokes;
+  redrawn at most once per frame. The overlay is captured like any window, so the supporter sees it too.
+* **Show taps** (s6.4): at the first session `show_touches` is set to 1 and restored at the end. It is a hidden
+  System setting, so Android is expected to refuse it (no prompt either way); logcat records `showTapsControl=false`
+  and the fallback is staging (`adb shell settings put system show_touches 1`, Phase 7).
+* Logcat: `adb logcat -s NewdaysOverlay` shows `pointer kind=1 mask=17` on every mask change (checklist row 8: the
+  stock clients' masks on the wire), `overlay=app_overlay|accessibility_overlay|none` and `showTapsControl=...`; never
+  a position or ink. getStatus `overlay` reports the window in use during a session, else the one the next would get.
+* Hooks (`MainService.kt`, applied by `apply-config.sh`, asserted by the unit job): after the pos events line of
+  `rustSetByName` (`overlay-session-events`), after the `stop_capture` capture line (`overlay-sessions-ended`), after
+  `control-service-stop` (`overlay-service-stop`). The router needs no hook of its own (inside `NewdaysInput`).
 
 ## Running a build
 

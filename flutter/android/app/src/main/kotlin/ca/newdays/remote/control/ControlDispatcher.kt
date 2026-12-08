@@ -4,6 +4,7 @@
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.control
 
+import ca.newdays.remote.CapabilityPolicy
 import ca.newdays.remote.control.ControlContract as C
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
@@ -101,15 +102,12 @@ object StatusPolicy {
     fun mode(sessions: Int, current: String, predicted: String): String = if (sessions > 0) current else predicted
 
     /**
-     * The overlay the device can show (wave 5.4 uses it): a TYPE_APPLICATION_OVERLAY window when "display over other
-     * apps" is granted (SUNMI Alert Window in pos), else, in dev only, the accessibility service's overlay when it is
-     * connected, else none.
+     * The overlay the next session would use: the wave 5.4 choice, CapabilityPolicy.overlay (spec s6.2): in dev the
+     * accessibility service's overlay when it is connected, else a TYPE_APPLICATION_OVERLAY window when "display over
+     * other apps" is granted (SUNMI Alert Window in pos), else none. During a session getStatus reports the one in use.
      */
-    fun overlay(pos: Boolean, canDrawOverlays: Boolean, accessibilityConnected: Boolean): String = when {
-        canDrawOverlays -> C.OVERLAY_APP
-        !pos && accessibilityConnected -> C.OVERLAY_ACCESSIBILITY
-        else -> C.OVERLAY_NONE
-    }
+    fun overlay(pos: Boolean, canDrawOverlays: Boolean, accessibilityConnected: Boolean): String =
+        CapabilityPolicy.overlay(pos, accessibilityConnected, canDrawOverlays).wire
 }
 
 /** The 5 s answer budget of s4.5 (JVM-tested in ControlDispatcherTest). */

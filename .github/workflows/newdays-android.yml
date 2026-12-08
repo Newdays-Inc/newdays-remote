@@ -262,7 +262,7 @@ jobs:
           # Same pattern as the zero-prompt check below: the directories must exist, grep exit 2 (an error) fails, any
           # hit fails. The display flags live only in CapabilityPolicy.MIRROR_FLAGS (pinned above); no Newdays code uses the
           # secure flag constant (comments may name it).
-          cm_dirs=("$cap/capture" "$cap/input")
+          cm_dirs=("$cap/capture" "$cap/input" "$cap/overlay")
           for d in "${cm_dirs[@]}"; do [ -d "$d" ] || err "capture/input check: $d missing"; done
           set +e; cm_hits="$(grep -rnE 'VIRTUAL_DISPLAY_FLAG|android\.media\.projection|createScreenCaptureIntent' "${cm_dirs[@]}")"; cm_rc=$?; set -e
           if [ "$cm_rc" -gt 1 ]; then err "capture/input grep failed (exit $cm_rc)"; fi
@@ -348,6 +348,34 @@ jobs:
           [ -z "$cc_log" ] || err "control code logs outside NewdaysControl.kt (s4.3 privacy): $cc_log"
           [ -z "$cc_hits" ] || err "control code may log a password (s4.3): $cc_hits"
           [ -z "$hn_log" ] || err "the harness must not log (it handles passwords): $hn_log"
+          # ---- Wave 5.4: supporter overlay (both flavors). Session hooks chained after existing ones; the mouse router
+          # runs inside NewdaysInput (the input-touch / input-mouse lines above are unchanged).
+          after "$ms" '        if (BuildConfig.NEWDAYS_POS && ca.newdays.remote.PosService.onRustSetByName(this, name, arg1)) return // NEWDAYS: pos-events (chat window, sessions)' \
+            'ca.newdays.remote.overlay.NewdaysOverlay.onRustEvent(this, name, arg1) // NEWDAYS: overlay-session-events' "overlay: session starts/ends not observed"
+          after "$ms" '                ca.newdays.remote.capture.NewdaysCapture.onSessionsEnded() // NEWDAYS: capture-sessions-ended (every session ended: retry the mirror and re-decide input next time)' \
+            'ca.newdays.remote.overlay.NewdaysOverlay.onAllSessionsEnded() // NEWDAYS: overlay-sessions-ended' "overlay: not removed when no screen session is left"
+          after "$ms" '        ca.newdays.remote.control.NewdaysControl.onServiceStop() // NEWDAYS: control-service-stop (serverRunning false)' \
+            'ca.newdays.remote.overlay.NewdaysOverlay.onServiceStop() // NEWDAYS: overlay-service-stop' "overlay: window may outlive the service"
+          ov=flutter/android/app/src/main/kotlin/ca/newdays/remote/overlay
+          [ -d "$ov" ] || err "overlay code missing: $ov"
+          need "$cap/input/NewdaysInput.kt" 'val forward = NewdaysOverlay.route(1, mask, x, y) ?: return true' "mouse events do not pass the overlay router first (s6.1)"
+          need "$cap/input/NewdaysInput.kt" 'val forward = NewdaysOverlay.route(0, mask, x, y) ?: return true' "touch events do not pass the overlay router first (s6.1)"
+          # s6.2 / s2.6: the window never takes touches or focus; the application overlay stays at alpha 0.8 (Android 12+
+          # blocks touches through a more opaque untrusted overlay); pos never uses the accessibility overlay.
+          need "$cap/CapabilityPolicy.kt" 'const val APP_OVERLAY_ALPHA = 0.8f' "application overlay alpha is not 0.8 (untrusted touch occlusion)"
+          need "$cap/CapabilityPolicy.kt" '!pos && accessibilityConnected -> OverlayMode.ACCESSIBILITY' "pos may use the accessibility overlay"
+          need "$ov/NewdaysOverlay.kt" 'WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or' "overlay window is touchable"
+          need "$ov/NewdaysOverlay.kt" 'WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or' "overlay window is focusable"
+          need "$ov/NewdaysOverlay.kt" 'alpha = if (m == OverlayMode.APPLICATION) CapabilityPolicy.APP_OVERLAY_ALPHA else 1f' "application overlay not at APP_OVERLAY_ALPHA"
+          # Privacy: the overlay logs masks, its type and the show-taps result only; never a position or ink. HEURISTIC
+          # greps: only NewdaysOverlay.kt touches android.util.Log, nothing prints to stdout/stderr, and no Log call there
+          # interpolates a coordinate or a point.
+          set +e
+          ov_log="$(grep -rlE '(^|[^A-Za-z_.])Log\.|android\.util\.Log|println\(|System\.(out|err)|printStackTrace' "$ov" | grep -v '/NewdaysOverlay\.kt$')"
+          ov_hits="$(grep -nE 'Log\.[a-z]\(.*\$\{?([xy]|rx|ry|at|pt|p|c|stroke|strokes|points)[^A-Za-z]' "$ov/NewdaysOverlay.kt")"
+          set -e
+          [ -z "$ov_log" ] || err "overlay code logs outside NewdaysOverlay.kt (privacy): $ov_log"
+          [ -z "$ov_hits" ] || err "overlay code may log a position: $ov_hits"
           # pos manifest overlay (committed file; the built APK is checked again in the android job).
           pm=flutter/android/app/src/pos/AndroidManifest.xml
           need "$pm" 'android:name="com.carriez.flutter_hbb.InputService"' "P3: InputService not removed in pos"

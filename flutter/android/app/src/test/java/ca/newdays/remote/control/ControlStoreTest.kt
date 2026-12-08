@@ -167,6 +167,38 @@ class ControlStoreTest {
         )) assertTrue(e.javaClass.name, SealedValues.classify(e) === Opened.Unavailable)
     }
 
+    /** Stands in for android.security.keystore.KeyPermanentlyInvalidatedException (an InvalidKeyException). */
+    private class PermanentlyInvalidated(cause: Throwable?) : java.security.InvalidKeyException("gone", cause)
+
+    /** Stands in for android.security.KeyStoreException (Keystore 2.0, API 33+; matched by simple name). */
+    private class KeyStoreException : Exception("keystore daemon")
+
+    private fun classify(e: Throwable) = SealedValues.classify(e, PermanentlyInvalidated::class.java.name)
+
+    @Test
+    fun `an InvalidKeyException caused by a KeyStoreException is transient - Unavailable, never a new password`() {
+        // Keystore daemon errors arrive wrapped: InvalidKeyException(cause = KeyStoreException), directly or deeper.
+        assertTrue(classify(java.security.InvalidKeyException("busy", java.security.KeyStoreException())) === Opened.Unavailable)
+        assertTrue(classify(java.security.InvalidKeyException("busy", KeyStoreException())) === Opened.Unavailable)
+        assertTrue(classify(java.security.InvalidKeyException("busy", RuntimeException(KeyStoreException()))) === Opened.Unavailable)
+        // Without a KeyStoreException cause it is the key itself: Invalid (as before).
+        assertTrue(classify(java.security.InvalidKeyException()) === Opened.Invalid)
+        assertTrue(classify(java.security.InvalidKeyException("x", IllegalStateException())) === Opened.Invalid)
+        // KeyPermanentlyInvalidatedException is Invalid even with a KeyStoreException cause.
+        assertTrue(classify(PermanentlyInvalidated(null)) === Opened.Invalid)
+        assertTrue(classify(PermanentlyInvalidated(java.security.KeyStoreException())) === Opened.Invalid)
+        // The real class name is the default.
+        assertEquals("android.security.keystore.KeyPermanentlyInvalidatedException", SealedValues.PERMANENTLY_INVALIDATED)
+    }
+
+    @Test
+    fun `a cause cycle does not hang the classification`() {
+        val a = java.security.InvalidKeyException("a")
+        val b = RuntimeException("b", a)
+        a.initCause(b)
+        assertTrue(classify(a) === Opened.Invalid)
+    }
+
     @Test
     fun `only a 12-byte IV is opened`() {
         assertTrue(SealedValues.ivValid(ByteArray(12)))

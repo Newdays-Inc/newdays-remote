@@ -45,21 +45,57 @@ sealed class Opened {
  * How [KeystoreSecretBox] classifies an open (pure, JVM-tested in ControlStoreTest). Invalid = this value can never be
  * opened, so the store is moved aside and starts empty (a new password, s4.3) instead of answering `busy` forever: a
  * wrong-size IV or bad GCM parameters (malformed value), a bad tag (tampered, wrong key or wrong associated data), a key
- * the Keystore refuses for good (InvalidKeyException, including KeyPermanentlyInvalidatedException) or cannot recover.
- * Anything else (ProviderException from the Keystore daemon, ...) is Unavailable: retried later.
+ * the Keystore cannot recover, or a key it refuses for good: an InvalidKeyException that is a
+ * KeyPermanentlyInvalidatedException, or that has no KeyStoreException among its causes. Android's Keystore wraps a
+ * daemon failure (busy, system error, ...) into an InvalidKeyException CAUSED BY a KeyStoreException: that one is
+ * transient, so it is Unavailable like anything else (ProviderException, ...) and retried later; it must never make the
+ * store start over with a new password (wave 5.4, newdays/DEVIATIONS.md).
  */
 object SealedValues {
     const val IV_BYTES = 12
 
+    /** android.security.keystore.KeyPermanentlyInvalidatedException (matched by name: the JVM tests have no Android). */
+    const val PERMANENTLY_INVALIDATED = "android.security.keystore.KeyPermanentlyInvalidatedException"
+
     fun ivValid(iv: ByteArray): Boolean = iv.size == IV_BYTES
 
-    fun classify(e: Throwable): Opened = when (e) {
+    /** [permanentlyInvalidated]: the class name of a key the Keystore invalidated for good (a parameter for the tests). */
+    fun classify(e: Throwable, permanentlyInvalidated: String = PERMANENTLY_INVALIDATED): Opened = when (e) {
         is AEADBadTagException,
-        is InvalidKeyException,
         is InvalidAlgorithmParameterException,
         is UnrecoverableKeyException,
         -> Opened.Invalid
+        is InvalidKeyException ->
+            if (isA(e, permanentlyInvalidated) || !causedByKeyStore(e)) Opened.Invalid else Opened.Unavailable
         else -> Opened.Unavailable
+    }
+
+    /** [e]'s class or one of its superclasses is named [className]. */
+    private fun isA(e: Throwable, className: String): Boolean {
+        var c: Class<*>? = e.javaClass
+        while (c != null) {
+            if (c.name == className) return true
+            c = c.superclass
+        }
+        return false
+    }
+
+    /**
+     * A cause of [e] is a KeyStoreException: java.security.KeyStoreException or Android's android.security
+     * .KeyStoreException (API 33+ public, thrown by Keystore 2.0), matched by simple name. Cycles are cut.
+     */
+    private fun causedByKeyStore(e: Throwable): Boolean {
+        val seen = HashSet<Throwable>()
+        var c = e.cause
+        while (c != null && seen.add(c)) {
+            var k: Class<*>? = c.javaClass
+            while (k != null) {
+                if (k.simpleName == "KeyStoreException") return true
+                k = k.superclass
+            }
+            c = c.cause
+        }
+        return false
     }
 }
 

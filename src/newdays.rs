@@ -42,12 +42,29 @@ fn grace() -> std::sync::MutexGuard<'static, auth::RotationGrace> {
 /// `verify` is the stock challenge check of an h1 (`Connection::verify_h1`, the client's hash over h1 and the
 /// challenge), so the stored h1 is checked exactly like RustDesk checks its own stored password.
 pub(crate) fn rotation_grace_accepts(salt: &str, verify: impl FnOnce(&[u8]) -> bool) -> bool {
-    let accepted = grace().accepts(now_ms(), salt, verify);
-    if accepted {
-        log::info!("newdays: login accepted with the previous password (rotation grace)");
+    let now = now_ms();
+    // The grace lock is released before logging (the temporary guard ends with this statement).
+    let outcome = grace().check(now, salt, verify);
+    match outcome {
+        auth::GraceCheck::Accepted => {
+            log::info!("newdays: login accepted with the previous password (rotation grace)");
+            true
+        }
+        auth::GraceCheck::SaltDiffers => {
+            // Fail closed, but say so (throttled: every login attempt would repeat it). Neither salt is logged.
+            if SALT_WARN.lock().unwrap_or_else(|e| e.into_inner()).allow(now) {
+                log::warn!(
+                    "newdays: rotation grace skipped: the connection's salt differs from the one the previous password was hashed with (refused)"
+                );
+            }
+            false
+        }
+        auth::GraceCheck::Inactive | auth::GraceCheck::NoMatch => false,
     }
-    accepted
 }
+
+/// Throttle of the "grace skipped: salt differs" warning (wave 5.4).
+static SALT_WARN: Mutex<auth::LogThrottle> = Mutex::new(auth::LogThrottle::new(auth::SALT_WARN_INTERVAL_MS));
 
 /// The core has its config directory (FFI.startServer ran). Only then may the permanent password be read or set:
 /// CONFIG is loaded from APP_DIR on first access and cached for the process, so an earlier access would use the

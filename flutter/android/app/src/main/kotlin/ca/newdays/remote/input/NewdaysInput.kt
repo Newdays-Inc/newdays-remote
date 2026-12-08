@@ -3,7 +3,8 @@
 // flavors: each upstream `InputService.ctx?.on...(...)` call runs only when this returns false, so
 //  - inject (INJECT_EVENTS granted, self-test passed): InjectInputSink takes the event;
 //  - otherwise the stock accessibility InputService gets it (dev; pos has no InputService, so nothing happens: `none`).
-// Upstream's screen wake-up on a click (rustPointerInput) still runs first, unchanged.
+// Upstream's screen wake-up on a click (rustPointerInput) still runs first, unchanged. Wave 5.4: every pointer event
+// passes the overlay's MouseRouter (ca.newdays.remote.overlay, spec s6.1) before either path.
 // Ends: every session end (MainService.rustSetByName "newdays_remove_connection" branch) and every capture stop or
 // restart (NewdaysCapture.stop) -> [releaseHeld]; the end of all sessions (NewdaysCapture.onSessionsEnded) and the
 // service's end (NewdaysCapture.release) -> [allSessionsEnded]. The decisions are in InputLifecycle (pure, JUnit).
@@ -16,6 +17,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import ca.newdays.remote.CapabilityPolicy
 import ca.newdays.remote.InputMode
+import ca.newdays.remote.overlay.NewdaysOverlay
 import com.carriez.flutter_hbb.BuildConfig
 import com.carriez.flutter_hbb.InputService
 
@@ -36,11 +38,28 @@ object NewdaysInput {
     var mode: InputMode = InputMode.NONE
         private set
 
-    /** MainService.rustPointerInput, touch kind. True: injected (skip the stock path). */
-    fun touch(context: Context, mask: Int, x: Int, y: Int): Boolean = pointer(context, 0, mask, x, y)
+    /**
+     * MainService.rustPointerInput, touch kind. True: handled here (skip the stock path). The overlay router sees it
+     * first (wave 5.4; touch events are always forwarded unchanged).
+     */
+    fun touch(context: Context, mask: Int, x: Int, y: Int): Boolean {
+        val forward = NewdaysOverlay.route(0, mask, x, y) ?: return true
+        return pointer(context, 0, forward, x, y)
+    }
 
-    /** MainService.rustPointerInput, mouse kind. True: injected (skip the stock path). */
-    fun mouse(context: Context, mask: Int, x: Int, y: Int): Boolean = pointer(context, 1, mask, x, y)
+    /**
+     * MainService.rustPointerInput, mouse kind. True: handled here (skip the stock path). Wave 5.4: the overlay router
+     * (spec s6.1) runs first, in front of both input paths. It consumes the right and middle buttons (ping, ink, clear:
+     * nothing reaches the POS app), forwards a right-held move as a position-only move (mask 0) and everything else
+     * unchanged, so left clicks, drags, the wheel and BACK reach the same injection as before.
+     */
+    fun mouse(context: Context, mask: Int, x: Int, y: Int): Boolean {
+        val forward = NewdaysOverlay.route(1, mask, x, y) ?: return true
+        if (forward == mask) return pointer(context, 1, mask, x, y)
+        // A changed mask: the hook in MainService would hand the ORIGINAL mask to the stock path, so do it here.
+        if (!pointer(context, 1, forward, x, y)) InputService.ctx?.onMouseInput(forward, x, y)
+        return true
+    }
 
     /** MainService.rustKeyEventInput. True: injected (skip the stock path). */
     fun key(context: Context, bytes: ByteArray): Boolean {
