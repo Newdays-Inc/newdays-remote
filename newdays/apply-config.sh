@@ -430,8 +430,9 @@ hook(MAIN_DART, 'void runMobileApp() async {',
 # Wave 5.5: consent-free capture and input with the SUNMI Remote Control grant (spec PHASE5 s7.1, s2.7), both flavors.
 # CapabilityPolicy (ca.newdays.remote) picks the path per session: CAPTURE_VIDEO_OUTPUT -> MirrorCapture (DisplayManager
 # AUTO_MIRROR|PUBLIC into an ImageReader, frames to the same FFI.onVideoFrameUpdate as stock), INJECT_EVENTS ->
-# InjectInputSink (untargeted InputManager.injectInputEvent). Without a grant: pos `none` (never a dialog), dev upstream's MediaProjection and
-# accessibility paths, untouched. The permissions are declared by the flavor manifest overlays (src/dev, src/pos).
+# InjectInputSink (untargeted InputManager.injectInputEvent). Without a grant: pos `none` (never a dialog), dev
+# upstream's MediaProjection and accessibility paths, untouched. The permissions are declared by the flavor manifest
+# overlays (src/dev, src/pos).
 # MainService: a helper method (block) + start/stop/destroy hooks around upstream's capture; the three InputService
 # calls run only when NewdaysInput did not inject.
 block(MS, '    private var isHalfScale: Boolean? = null;', [

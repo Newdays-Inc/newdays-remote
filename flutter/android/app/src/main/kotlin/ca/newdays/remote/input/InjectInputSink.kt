@@ -45,6 +45,8 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private var downTime = 0L
     private var refused = false
     private var inputManager: InputManager? = null
+    private var fingerDown = false // an injected touch down was taken and not lifted yet
+    private val loggedFailures = HashSet<InjectOutcome>() // logged once each until the next accepted event
 
     /** Hold time of the stock right-click long press (upstream: tap timeout + long-press timeout). */
     private val longPressMs = (ViewConfiguration.getTapTimeout() + ViewConfiguration.getLongPressTimeout()).toLong()
@@ -75,6 +77,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         val app = context.applicationContext
         enqueue {
             refused = false // a new decision (new session): try again
+            loggedFailures.clear()
             inputManager = app.getSystemService(InputManager::class.java)
             val t = SystemClock.uptimeMillis()
             val ev = MotionEvent.obtain(t, t, MotionEvent.ACTION_HOVER_MOVE, -1f, -1f, 0)
@@ -144,10 +147,13 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
             is InjectOp.Swipe -> swipe(op.x, op.fromY, op.toY)
             is InjectOp.LongPress -> longPress(op.x, op.y)
             is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) {
-                // Key down and up (BACK, HOME, RECENTS), as Instrumentation.sendKeyDownUpSync built them.
+                // Key down and up (BACK, HOME, RECENTS), as Instrumentation.sendKeyDownUpSync built them. The key is
+                // tracked while down: an up that fails twice is sent again by releaseHeld at the session end.
                 val now = SystemClock.uptimeMillis()
                 if (inject(keyEvent(now, now, KeyEvent.ACTION_DOWN, op.keyCode, 0))) {
-                    inject(keyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, op.keyCode, 0))
+                    held.injected(op.keyCode, true)
+                    val up = keyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, op.keyCode, 0)
+                    if (inject(up) || inject(up)) held.injected(op.keyCode, false)
                 }
             }
         }
@@ -155,35 +161,52 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
 
     private fun touch(phase: InjectOp.Phase, x: Int, y: Int) {
         val now = SystemClock.uptimeMillis()
-        val action = when (phase) {
-            InjectOp.Phase.DOWN -> { downTime = now; MotionEvent.ACTION_DOWN }
-            InjectOp.Phase.MOVE -> MotionEvent.ACTION_MOVE
-            InjectOp.Phase.UP -> MotionEvent.ACTION_UP
+        when (phase) {
+            InjectOp.Phase.DOWN -> press(now, x, y)
+            InjectOp.Phase.MOVE -> motion(downTime, now, MotionEvent.ACTION_MOVE, x, y)
+            InjectOp.Phase.UP -> lift(x, y)
         }
-        motion(downTime, now, action, x, y)
     }
 
     private fun swipe(x: Int, fromY: Int, toY: Int) {
         val start = SystemClock.uptimeMillis()
-        motion(start, start, MotionEvent.ACTION_DOWN, x, fromY)
+        press(start, x, fromY)
         for (i in 1..SWIPE_STEPS) {
             if (refused) return
             sleep(SWIPE_MS / SWIPE_STEPS)
             val y = fromY + (toY - fromY) * i / SWIPE_STEPS
             motion(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, x, y)
         }
-        motion(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, toY)
+        lift(x, toY)
     }
 
     private fun longPress(x: Int, y: Int) {
         val start = SystemClock.uptimeMillis()
-        motion(start, start, MotionEvent.ACTION_DOWN, x, y)
+        press(start, x, y)
         sleep(longPressMs)
-        motion(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y)
+        lift(x, y)
     }
 
-    private fun motion(down: Long, time: Long, action: Int, x: Int, y: Int) {
-        if (refused) return
+    private fun press(now: Long, x: Int, y: Int) {
+        downTime = now
+        fingerDown = motion(now, now, MotionEvent.ACTION_DOWN, x, y)
+    }
+
+    /** Lift the finger. An up the system did not take is tried once more, then cancelled: never a stuck finger. */
+    private fun lift(x: Int, y: Int) {
+        if (motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y) || !fingerDown) {
+            fingerDown = false
+            return
+        }
+        if (!motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y)) {
+            motion(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, x, y)
+        }
+        fingerDown = false
+    }
+
+    /** One touch event of the single finger. True: the system took it. */
+    private fun motion(down: Long, time: Long, action: Int, x: Int, y: Int): Boolean {
+        if (refused) return false
         // One finger (tool type FINGER, pressure and size 1) on the touchscreen, as a real touch: some views ignore
         // events of an unknown tool type.
         val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
@@ -195,7 +218,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
             0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
         )
         // The event is copied into the binder call, so it can be recycled at once (async mode).
-        try { inject(ev) } finally { ev.recycle() }
+        return try { inject(ev) } finally { ev.recycle() }
     }
 
     private fun injectKey(bytes: ByteArray) {
@@ -261,37 +284,35 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         if (refused) return false
         val im = inputManager
         val method = injectMethod
-        var failure: Throwable? = null
-        val outcome = if (im == null || method == null) {
-            InjectOutcome.UNAVAILABLE
+        var result: Any? = null
+        var error: Throwable? = null
+        if (im == null || method == null) {
+            error = NoSuchMethodException("injectInputEvent")
         } else try {
-            if (method.invoke(im, ev, INJECT_MODE_ASYNC) == true) InjectOutcome.OK else InjectOutcome.REJECTED
+            result = method.invoke(im, ev, INJECT_MODE_ASYNC)
         } catch (e: InvocationTargetException) {
-            // The system's own exception, unwrapped. An Error is not ours to handle.
-            when (val t = e.targetException) {
-                is SecurityException -> InjectOutcome.DENIED
-                is RuntimeException -> { failure = t; InjectOutcome.FAILED }
-                null -> { failure = e; InjectOutcome.FAILED }
-                else -> throw t
-            }
+            val t = e.targetException
+            if (t is Error) throw t // not ours to handle
+            error = e
         } catch (e: ReflectiveOperationException) { // IllegalAccessException: hidden-API denial at call time
-            failure = e
-            InjectOutcome.UNAVAILABLE
-        } catch (e: SecurityException) {
-            InjectOutcome.DENIED
+            error = e
         } catch (e: RuntimeException) {
-            failure = e
-            InjectOutcome.FAILED
+            error = e
         }
-        if (outcome == InjectOutcome.OK) return true
+        val outcome = InjectOutcome.of(result, error)
+        if (outcome == InjectOutcome.OK) {
+            loggedFailures.clear()
+            return true
+        }
         // Outcome and exception class only: a message may name the injected event (a key code) and is never logged.
-        val what = outcome.name.lowercase() + (failure?.let { " (${it.javaClass.simpleName})" } ?: "")
+        val cause = InjectOutcome.cause(error)?.javaClass?.simpleName
+        val what = outcome.name.lowercase() + (cause?.let { " ($it)" } ?: "")
         if (outcome.refuses(selfTest)) {
             refused = true
             Log.w(TAG, "injection refused: $what")
             onRefused()
-        } else {
-            Log.w(TAG, "injection failed: $what")
+        } else if (loggedFailures.add(outcome)) {
+            Log.w(TAG, "injection failed: $what (logged once until an event is taken)")
         }
         return false
     }

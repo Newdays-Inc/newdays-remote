@@ -153,7 +153,8 @@ picks the path per session:
   `KeyCharacterMap`) to real `MotionEvent`/`KeyEvent`s injected untargeted (hidden `InputManager.injectInputEvent`,
   through reflection; `Instrumentation` injects targeted at our own app since Android 13) on one background thread
   (queued in order; a run of drag moves collapses to the newest, so a fast drag does not lag). A
-  self-test (a hover outside every window) runs first; a `SecurityException` switches the session to the fallback.
+  self-test (a hover outside every window) runs first; a refusal (no permission, the injection method unreachable, or
+  the self-test event not taken) switches the session to the fallback.
   Keys go through an allowlist (typing, editing, navigation, BACK/HOME/recents, F1-F12, modifiers, volume): power,
   sleep, assistant, settings, telephony and every other key are never injected. A finger or key still down when a
   session ends (any session) is released. Differences from upstream: `newdays/DEVIATIONS.md`.

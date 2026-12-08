@@ -1,7 +1,10 @@
 // NEWDAYS: what InjectInputSink does with the result of one injection (wave 5.5). Pure Kotlin, unit-tested on the JVM
-// (InjectOutcomeTest). The reflection itself is in InjectInputSink and is not unit-tested.
+// (InjectOutcomeTest): the mapping of the reflective call's result or exception, and the refuse decision. The
+// reflective call itself is in InjectInputSink.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.input
+
+import java.lang.reflect.InvocationTargetException
 
 /** Result of one `InputManager.injectInputEvent` call. */
 enum class InjectOutcome {
@@ -29,5 +32,25 @@ enum class InjectOutcome {
         OK -> false
         DENIED, UNAVAILABLE -> true
         REJECTED, FAILED -> selfTest
+    }
+
+    companion object {
+        /**
+         * The outcome of `Method.invoke(inputManager, event, mode)`: [result] is its return value when it returned,
+         * [error] what it threw (null when it returned). The system's own exception arrives wrapped in an
+         * InvocationTargetException. An Error is never passed here (InjectInputSink rethrows it).
+         */
+        fun of(result: Any?, error: Throwable?): InjectOutcome = when (error) {
+            null -> if (result == true) OK else REJECTED
+            is InvocationTargetException -> if (error.targetException is SecurityException) DENIED else FAILED
+            is SecurityException -> DENIED
+            // NoSuchMethodException, IllegalAccessException (hidden-API denial): the method cannot be used.
+            is ReflectiveOperationException -> UNAVAILABLE
+            else -> FAILED
+        }
+
+        /** The exception to name in a log line (class only): the system's own one when it was wrapped. */
+        fun cause(error: Throwable?): Throwable? =
+            if (error is InvocationTargetException) error.targetException ?: error else error
     }
 }
