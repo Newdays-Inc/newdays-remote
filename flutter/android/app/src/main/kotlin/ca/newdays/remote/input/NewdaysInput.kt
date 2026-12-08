@@ -82,7 +82,7 @@ object NewdaysInput {
             PackageManager.PERMISSION_GRANTED
         val d = lifecycle.decide(granted, InputService.isOpen)
         // The self-test is queued first on the input thread, ahead of this event.
-        if (d.selfTest) sink.selfTest()
+        if (d.selfTest) sink.selfTest(context)
         decided = d.mode
         report(d.mode)
         return d.mode

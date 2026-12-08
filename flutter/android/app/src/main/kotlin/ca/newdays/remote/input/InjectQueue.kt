@@ -1,11 +1,11 @@
 // NEWDAYS: the injection queue of InjectInputSink, with drag moves coalesced (wave 5.5 device test). Pure Kotlin,
 // unit-tested on the JVM (InjectQueueTest).
 //
-// Every injected event waits for the target app (Instrumentation.sendPointerSync, ~16 ms a frame), while a fast drag
-// sends a move every millisecond or so: replayed one by one, a 0.2 s drag took over 4 s to arrive. Only the newest
-// position of a run of moves matters, so a move replaces the move queued directly before it. Nothing else is ever
-// dropped or reordered: a down, an up, a long press, a swipe, a key or any other work ends the run, so moves are never
-// merged across it.
+// A fast drag sends a move every millisecond or so; with the first, synchronous injection (about a frame per event)
+// a 0.2 s drag took over 4 s to arrive. Injection is asynchronous now, but a stale position is still worth nothing:
+// only the newest position of a run of moves matters, so a move replaces the move queued directly before it. Nothing
+// else is ever dropped or reordered: a down, an up, a long press, a swipe, a key or any other work ends the run, so
+// moves are never merged across it.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.input
 

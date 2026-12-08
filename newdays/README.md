@@ -150,7 +150,8 @@ picks the path per session:
 * **Input** (`ca.newdays.remote.input`): `InjectInputSink` maps upstream's pointer and key events (same masks and
   behaviour as upstream's accessibility `InputService`: left click/drag = touch, right click = long press, back,
   middle click = HOME / held = RECENTS, wheel = short swipe, touch-controller pans; keys and text through
-  `KeyCharacterMap`) to real `MotionEvent`/`KeyEvent`s injected with `Instrumentation` on one background thread
+  `KeyCharacterMap`) to real `MotionEvent`/`KeyEvent`s injected untargeted (hidden `InputManager.injectInputEvent`,
+  through reflection; `Instrumentation` injects targeted at our own app since Android 13) on one background thread
   (queued in order; a run of drag moves collapses to the newest, so a fast drag does not lag). A
   self-test (a hover outside every window) runs first; a `SecurityException` switches the session to the fallback.
   Keys go through an allowlist (typing, editing, navigation, BACK/HOME/recents, F1-F12, modifiers, volume): power,

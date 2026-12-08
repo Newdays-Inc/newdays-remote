@@ -1,21 +1,25 @@
 // NEWDAYS: input through injected events with the SUNMI Remote Control grant (spec PHASE5 s7.1, s2.7; wave 5.5).
 //
-// Instrumentation().sendPointerSync(MotionEvent) and sendKeyDownUpSync work from a background thread with
-// INJECT_EVENTS (probe check 5, PASSED on the D3 Pro 2026-12-07: a tap, then HOME brought the launcher to the front).
-// Without the grant they throw SecurityException: the sink reports it and NewdaysInput falls back (CapabilityPolicy).
-// Every injection runs on one input thread, in order, never on the main thread (Instrumentation refuses it) and never
-// on the Rust thread that delivered the event (injection waits for the target app). Work waits in an InjectQueue,
-// where a run of drag moves collapses to the newest (each injection waits for a frame; replaying every move lagged
-// seconds behind a fast drag). Key content is never logged.
+// Events are injected UNTARGETED with the hidden (greylisted, @UnsupportedAppUsage without maxTargetSdk)
+// `InputManager.injectInputEvent(InputEvent, int mode)`, reached by reflection on the public InputManager service, in
+// async mode, with INJECT_EVENTS (SUNMI grant). Not Instrumentation: since Android 13 its sendPointerSync/sendKeySync
+// inject targeted at our own uid, and InputDispatcher drops every such event bound for another app's window
+// ("Dropping targeted injection: ... not owned by uid"; D3 Pro device test 2026-12-08: the down landed, moves and the
+// up were dropped, so every touch became a long press). A SecurityException (no grant), a missing or hidden-API-denied
+// method, or a failed self-test refuse the sink (InjectOutcome) and NewdaysInput falls back (CapabilityPolicy).
+// Every injection runs on one input thread, in order, never on the Rust thread that delivered the event. Work waits in
+// an InjectQueue, where a run of drag moves collapses to the newest. Key content is never logged.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.input
 
-import android.app.Instrumentation
+import android.content.Context
+import android.hardware.input.InputManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
+import android.view.InputEvent
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -24,10 +28,11 @@ import com.carriez.flutter_hbb.SCREEN_INFO
 import com.carriez.flutter_hbb.WHEEL_DURATION
 import hbb.KeyEventConverter
 import hbb.MessageOuterClass
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 
 class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private val handler = Handler(HandlerThread("NewdaysInput").apply { start() }.looper)
-    private val instrumentation = Instrumentation()
 
     // Guarded by lock: the mapper runs on the caller's thread, so the queue holds positions and coalesces moves.
     private val lock = Any()
@@ -39,6 +44,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private val held = HeldKeys()
     private var downTime = 0L
     private var refused = false
+    private var inputManager: InputManager? = null
 
     /** Hold time of the stock right-click long press (upstream: tap timeout + long-press timeout). */
     private val longPressMs = (ViewConfiguration.getTapTimeout() + ViewConfiguration.getLongPressTimeout()).toLong()
@@ -61,18 +67,19 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     }
 
     /**
-     * s7.1 self-test: one ACTION_HOVER_MOVE outside every window (-1, -1), so no app sees it. Without INJECT_EVENTS
-     * the system throws SecurityException and the sink is refused before any real event is sent.
+     * s7.1 self-test: one ACTION_HOVER_MOVE outside every window (-1, -1), so no app sees it. No grant
+     * (SecurityException), no reachable injection method, or the event not taken: the sink is refused before any real
+     * event is sent (pos: `none`; dev: accessibility).
      */
-    fun selfTest() {
+    fun selfTest(context: Context) {
+        val app = context.applicationContext
         enqueue {
             refused = false // a new decision (new session): try again
-            inject {
-                val t = SystemClock.uptimeMillis()
-                val ev = MotionEvent.obtain(t, t, MotionEvent.ACTION_HOVER_MOVE, -1f, -1f, 0)
-                ev.source = InputDevice.SOURCE_MOUSE
-                try { instrumentation.sendPointerSync(ev) } finally { ev.recycle() }
-            }
+            inputManager = app.getSystemService(InputManager::class.java)
+            val t = SystemClock.uptimeMillis()
+            val ev = MotionEvent.obtain(t, t, MotionEvent.ACTION_HOVER_MOVE, -1f, -1f, 0)
+            ev.source = InputDevice.SOURCE_MOUSE
+            try { inject(ev, selfTest = true) } finally { ev.recycle() }
         }
     }
 
@@ -83,7 +90,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
             queue.add(Pending.Task {
                 val now = SystemClock.uptimeMillis()
                 for (code in held.releaseAll()) {
-                    inject { instrumentation.sendKeySync(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0)) }
+                    inject(keyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
                 }
             })
             scheduleLocked()
@@ -136,7 +143,13 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
             is InjectOp.Touch -> touch(op.phase, op.x, op.y)
             is InjectOp.Swipe -> swipe(op.x, op.fromY, op.toY)
             is InjectOp.LongPress -> longPress(op.x, op.y)
-            is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) inject { instrumentation.sendKeyDownUpSync(op.keyCode) }
+            is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) {
+                // Key down and up (BACK, HOME, RECENTS), as Instrumentation.sendKeyDownUpSync built them.
+                val now = SystemClock.uptimeMillis()
+                if (inject(keyEvent(now, now, KeyEvent.ACTION_DOWN, op.keyCode, 0))) {
+                    inject(keyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, op.keyCode, 0))
+                }
+            }
         }
     }
 
@@ -171,19 +184,18 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
 
     private fun motion(down: Long, time: Long, action: Int, x: Int, y: Int) {
         if (refused) return
-        inject {
-            // One finger (tool type FINGER, pressure and size 1) on the touchscreen, as a real touch: some views
-            // ignore events of an unknown tool type.
-            val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
-            val coords = MotionEvent.PointerCoords().apply {
-                this.x = x.toFloat(); this.y = y.toFloat(); pressure = 1f; size = 1f
-            }
-            val ev = MotionEvent.obtain(
-                down, time, action, 1, arrayOf(props), arrayOf(coords),
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
-            )
-            try { instrumentation.sendPointerSync(ev) } finally { ev.recycle() }
+        // One finger (tool type FINGER, pressure and size 1) on the touchscreen, as a real touch: some views ignore
+        // events of an unknown tool type.
+        val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val coords = MotionEvent.PointerCoords().apply {
+            this.x = x.toFloat(); this.y = y.toFloat(); pressure = 1f; size = 1f
         }
+        val ev = MotionEvent.obtain(
+            down, time, action, 1, arrayOf(props), arrayOf(coords),
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        // The event is copied into the binder call, so it can be recycled at once (async mode).
+        try { inject(ev) } finally { ev.recycle() }
     }
 
     private fun injectKey(bytes: ByteArray) {
@@ -213,10 +225,10 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
                 // A key up for a key we never pressed (e.g. dropped, or pressed before this session) is not sent.
                 if (action == KeyEvent.ACTION_UP && !held.isHeld(converted.keyCode)) return
                 val now = SystemClock.uptimeMillis()
-                sendKey(KeyEvent(now, now, action, converted.keyCode, 0, converted.metaState))
+                sendKey(keyEvent(now, now, action, converted.keyCode, converted.metaState))
                 if (plan.pressAndRelease && action == KeyEvent.ACTION_DOWN) {
                     val up = SystemClock.uptimeMillis()
-                    sendKey(KeyEvent(now, up, KeyEvent.ACTION_UP, converted.keyCode, 0, converted.metaState))
+                    sendKey(keyEvent(now, up, KeyEvent.ACTION_UP, converted.keyCode, converted.metaState))
                 }
             }
             KeyPlan.Ignore -> {}
@@ -231,34 +243,67 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         for (ev in events) {
             if (refused) return
             if (!KeyPlan.isAllowed(ev.keyCode)) continue
-            sendKey(ev)
+            sendKey(asInjectedKey(ev))
         }
     }
 
     /** Inject one key event and track it, so a session end releases every key still down. */
     private fun sendKey(ev: KeyEvent) {
         if (refused) return
-        var sent = false
-        inject {
-            instrumentation.sendKeySync(ev)
-            sent = true
-        }
-        if (sent) held.injected(ev.keyCode, ev.action == KeyEvent.ACTION_DOWN)
+        if (inject(ev)) held.injected(ev.keyCode, ev.action == KeyEvent.ACTION_DOWN)
     }
 
-    /** Run one injection; a SecurityException means INJECT_EVENTS is not granted: stop and report (fallback). */
-    private inline fun inject(block: () -> Unit) {
-        if (refused) return
-        try {
-            block()
+    /**
+     * Inject one event untargeted, in async mode. True: the system took it. Otherwise the outcome decides
+     * (InjectOutcome.refuses): stop and report the fallback, or log and go on with the next event.
+     */
+    private fun inject(ev: InputEvent, selfTest: Boolean = false): Boolean {
+        if (refused) return false
+        val im = inputManager
+        val method = injectMethod
+        var failure: Throwable? = null
+        val outcome = if (im == null || method == null) {
+            InjectOutcome.UNAVAILABLE
+        } else try {
+            if (method.invoke(im, ev, INJECT_MODE_ASYNC) == true) InjectOutcome.OK else InjectOutcome.REJECTED
+        } catch (e: InvocationTargetException) {
+            // The system's own exception, unwrapped. An Error is not ours to handle.
+            when (val t = e.targetException) {
+                is SecurityException -> InjectOutcome.DENIED
+                is RuntimeException -> { failure = t; InjectOutcome.FAILED }
+                null -> { failure = e; InjectOutcome.FAILED }
+                else -> throw t
+            }
+        } catch (e: ReflectiveOperationException) { // IllegalAccessException: hidden-API denial at call time
+            failure = e
+            InjectOutcome.UNAVAILABLE
         } catch (e: SecurityException) {
-            refused = true
-            Log.w(TAG, "injection refused (INJECT_EVENTS not granted)")
-            onRefused()
+            InjectOutcome.DENIED
         } catch (e: RuntimeException) {
-            // Exception class only: the message may name the injected event (a key code) and is never logged.
-            Log.w(TAG, "injection failed: ${e.javaClass.simpleName}")
+            failure = e
+            InjectOutcome.FAILED
         }
+        if (outcome == InjectOutcome.OK) return true
+        // Outcome and exception class only: a message may name the injected event (a key code) and is never logged.
+        val what = outcome.name.lowercase() + (failure?.let { " (${it.javaClass.simpleName})" } ?: "")
+        if (outcome.refuses(selfTest)) {
+            refused = true
+            Log.w(TAG, "injection refused: $what")
+            onRefused()
+        } else {
+            Log.w(TAG, "injection failed: $what")
+        }
+        return false
+    }
+
+    /** A key event as Instrumentation.sendKeySync sent it: keyboard source, FLAG_FROM_SYSTEM. */
+    private fun keyEvent(down: Long, time: Long, action: Int, code: Int, meta: Int): KeyEvent =
+        asInjectedKey(KeyEvent(down, time, action, code, 0, meta))
+
+    private fun asInjectedKey(ev: KeyEvent): KeyEvent {
+        val out = KeyEvent.changeFlags(ev, ev.flags or KeyEvent.FLAG_FROM_SYSTEM)
+        if (out.source == InputDevice.SOURCE_UNKNOWN) out.source = InputDevice.SOURCE_KEYBOARD
+        return out
     }
 
     private fun sleep(ms: Long) {
@@ -271,6 +316,23 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
 
     companion object {
         private const val TAG = "NewdaysInput"
+
+        /** InputManager.INJECT_INPUT_EVENT_MODE_ASYNC (hidden): queue the event, do not wait for the target app. */
+        private const val INJECT_MODE_ASYNC = 0
+
+        /** The hidden 2-arg `injectInputEvent(InputEvent, int)` (untargeted), looked up once; null: not reachable. */
+        private val injectMethod: Method? by lazy {
+            try {
+                InputManager::class.java
+                    .getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+            } catch (e: ReflectiveOperationException) { // NoSuchMethodException: missing or hidden-API denied
+                Log.w(TAG, "injectInputEvent not reachable: ${e.javaClass.simpleName}")
+                null
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "injectInputEvent not reachable: ${e.javaClass.simpleName}")
+                null
+            }
+        }
         private const val SWIPE_STEPS = 5
         private const val SWIPE_MS = WHEEL_DURATION // upstream wheel gesture length
     }

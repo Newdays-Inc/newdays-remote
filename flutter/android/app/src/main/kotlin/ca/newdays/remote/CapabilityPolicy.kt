@@ -20,7 +20,7 @@ enum class CaptureMode(val wire: String) {
 
 /** Input path of a session. */
 enum class InputMode(val wire: String) {
-    /** Injected MotionEvents/KeyEvents (SUNMI INJECT_EVENTS), through Instrumentation. */
+    /** Injected MotionEvents/KeyEvents (SUNMI INJECT_EVENTS), untargeted through InputManager.injectInputEvent. */
     INJECT("inject"),
 
     /** Upstream's accessibility InputService, unchanged (dev only; pos removes the service). */

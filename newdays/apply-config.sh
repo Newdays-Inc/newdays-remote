@@ -345,7 +345,7 @@ for f in ("src/newdays.rs",
           _KR + "capture/FrameCheck.kt", _KR + "capture/NewdaysCapture.kt", _KR + "capture/CaptureLifecycle.kt",
           _KR + "input/InputSink.kt", _KR + "input/InputLifecycle.kt", _KR + "input/HeldKeys.kt",
           _KR + "input/InjectInputSink.kt", _KR + "input/PointerMapper.kt", _KR + "input/KeyPlan.kt",
-          _KR + "input/InjectQueue.kt",
+          _KR + "input/InjectQueue.kt", _KR + "input/InjectOutcome.kt",
           _KR + "input/NewdaysInput.kt", "flutter/android/app/src/dev/AndroidManifest.xml",
           "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
           "flutter/lib/newdays/theme.dart",
@@ -430,7 +430,7 @@ hook(MAIN_DART, 'void runMobileApp() async {',
 # Wave 5.5: consent-free capture and input with the SUNMI Remote Control grant (spec PHASE5 s7.1, s2.7), both flavors.
 # CapabilityPolicy (ca.newdays.remote) picks the path per session: CAPTURE_VIDEO_OUTPUT -> MirrorCapture (DisplayManager
 # AUTO_MIRROR|PUBLIC into an ImageReader, frames to the same FFI.onVideoFrameUpdate as stock), INJECT_EVENTS ->
-# InjectInputSink (Instrumentation). Without a grant: pos `none` (never a dialog), dev upstream's MediaProjection and
+# InjectInputSink (untargeted InputManager.injectInputEvent). Without a grant: pos `none` (never a dialog), dev upstream's MediaProjection and
 # accessibility paths, untouched. The permissions are declared by the flavor manifest overlays (src/dev, src/pos).
 # MainService: a helper method (block) + start/stop/destroy hooks around upstream's capture; the three InputService
 # calls run only when NewdaysInput did not inject.
