@@ -11,9 +11,158 @@
 use hbb_common::{config, log};
 use jni::{
     objects::{JObject, JString},
-    sys::{jint, jstring},
+    sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE},
     JNIEnv,
 };
+use std::sync::Mutex;
+
+// Wave 5.3 (spec PHASE5 s4.3, s4.4): password and rotation grace. The grace logic is shared with `cargo test` of
+// newdays/auth (std only), included here as a module instead of a crate: no change to the root Cargo.toml/Cargo.lock.
+// Passwords are never logged.
+#[path = "../newdays/auth/src/lib.rs"]
+mod auth;
+
+/// The previous password during a committed rotation (installed by ca.newdays.remote.control through JNI).
+static ROTATION_GRACE: Mutex<auth::RotationGrace> = Mutex::new(auth::RotationGrace::new());
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn grace() -> std::sync::MutexGuard<'static, auth::RotationGrace> {
+    ROTATION_GRACE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// src/server/connection.rs `validate_password` (hook `rotation-grace`, applied by newdays/apply-config.sh): whether
+/// the previous password of a committed rotation is accepted. `verify` is the stock challenge check of a plaintext
+/// password (`Connection::validate_password_plain`, the client's hash over the current salt and challenge).
+pub(crate) fn rotation_grace_accepts(verify: impl FnOnce(&str) -> bool) -> bool {
+    let accepted = grace().accepts(now_ms(), verify);
+    if accepted {
+        log::info!("newdays: login accepted with the previous password (rotation grace)");
+    }
+    accepted
+}
+
+/// The core has its config directory (FFI.startServer ran). Only then may the permanent password be read or set:
+/// CONFIG is loaded from APP_DIR on first access and cached for the process, so an earlier access would use the
+/// wrong file.
+fn core_ready() -> bool {
+    !config::APP_DIR.read().unwrap().is_empty()
+}
+
+fn jbool(b: bool) -> jboolean {
+    if b {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// ca.newdays.remote.NewdaysNative.coreReady(): see [core_ready].
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_coreReady(
+    _env: JNIEnv,
+    _this: JObject,
+) -> jboolean {
+    jbool(core_ready())
+}
+
+/// ca.newdays.remote.NewdaysNative.setPermanentPassword(password): the same call as the Share screen's "set permanent
+/// password" (ui_interface::set_permanent_password_with_result; RustDesk stores only a salted hash). False when the
+/// core has no config directory yet, the password is empty, or the core refused it.
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_setPermanentPassword(
+    env: JNIEnv,
+    _this: JObject,
+    password: JString,
+) -> jboolean {
+    let mut env = env;
+    let password: String = match env.get_string(&password) {
+        Ok(p) => p.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if password.is_empty() || !core_ready() {
+        return JNI_FALSE;
+    }
+    let ok = crate::ui_interface::set_permanent_password_with_result(password);
+    log::info!("newdays: permanent password set: {}", ok);
+    jbool(ok)
+}
+
+/// ca.newdays.remote.NewdaysNative.permanentPasswordMatches(password): whether the core's stored permanent password is
+/// `password` (salted hash compared in constant time). Lets the app re-apply its password only when needed (a change
+/// also revokes trusted-device grants). False when the core is not ready or has no usable hashed password.
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_permanentPasswordMatches(
+    env: JNIEnv,
+    _this: JObject,
+    password: JString,
+) -> jboolean {
+    let mut env = env;
+    let password: String = match env.get_string(&password) {
+        Ok(p) => p.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if password.is_empty() || !core_ready() {
+        return JNI_FALSE;
+    }
+    let (storage, salt) = config::Config::get_local_permanent_password_storage_and_salt();
+    if storage.is_empty() || salt.is_empty() {
+        return JNI_FALSE;
+    }
+    let Some(stored) = config::decode_permanent_password_h1_from_storage(&storage) else {
+        return JNI_FALSE;
+    };
+    let h1 = config::compute_permanent_password_h1(&password, &salt);
+    jbool(auth::constant_time_eq(&stored[..], &h1[..]))
+}
+
+/// ca.newdays.remote.NewdaysNative.setRotationGrace(previous, committedAtMs): accept `previous` as well until
+/// clearRotationGrace or 24 h after `committedAtMs` (wall clock, ms). False when refused (empty, or the cap passed).
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_setRotationGrace(
+    env: JNIEnv,
+    _this: JObject,
+    previous: JString,
+    committed_at_ms: jlong,
+) -> jboolean {
+    let mut env = env;
+    let previous: String = match env.get_string(&previous) {
+        Ok(p) => p.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if committed_at_ms < 0 {
+        grace().clear();
+        return JNI_FALSE;
+    }
+    let result = grace().set(&previous, committed_at_ms as u64, now_ms());
+    log::info!("newdays: rotation grace installed: {}", result.is_ok());
+    jbool(result.is_ok())
+}
+
+/// ca.newdays.remote.NewdaysNative.clearRotationGrace(): the previous password is refused from now on.
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_clearRotationGrace(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    grace().clear();
+    log::info!("newdays: rotation grace cleared");
+}
+
+/// ca.newdays.remote.NewdaysNative.sessionCount(): authorized incoming connections now (every type), for getStatus
+/// `sessions` (the updater does not change the password while it is > 0, PHASE4 s6.3).
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_sessionCount(
+    _env: JNIEnv,
+    _this: JObject,
+) -> jint {
+    crate::server::AUTHED_CONNS.lock().unwrap().len() as jint
+}
 
 /// JSON payload of the `newdays_chat` event, parsed by ca.newdays.remote.PosEvents (shape tested in PosEventsTest;
 /// no Rust test: this module is Android-only and CI has no cargo test target for the main crate).

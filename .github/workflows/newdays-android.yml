@@ -313,6 +313,41 @@ jobs:
           set -e
           [ -z "$rp_log" ] || err "report code logs outside NewdaysReports.kt (s14.4 privacy): $rp_log"
           [ -z "$rp_hits" ] || err "report code may log the message text (s14.4): $rp_hits"
+          # ---- Wave 5.3: device password, rotation grace, ControlProvider (both flavors).
+          after "$ms" '        ca.newdays.remote.report.NewdaysReports.onServiceStart(this) // NEWDAYS: report-service-start (retry pending reports now and every 15 min)' \
+            'ca.newdays.remote.control.NewdaysControl.onServiceStart(this) // NEWDAYS: control-service-start' "first-run password / re-apply / grace not run at service start"
+          after "$ms" '        ca.newdays.remote.report.NewdaysReports.onServiceStop() // NEWDAYS: report-service-stop (stop the 15-min retry timer)' \
+            'ca.newdays.remote.control.NewdaysControl.onServiceStop() // NEWDAYS: control-service-stop' "serverRunning not cleared when the service stops"
+          # The grace hook is the first statement of validate_password, Android only, permanent passwords only.
+          after src/server/connection.rs '    fn validate_password(&mut self, allow_permanent_password: bool) -> bool {' \
+            '#[cfg(target_os = "android")] { if password::permanent_enabled() && crate::newdays::rotation_grace_accepts(|p| self.validate_password_plain(p)) {' \
+            "rotation grace (previous password until finishRotation, s4.4) not hooked into validate_password"
+          need src/server/connection.rs '// NEWDAYS: rotation-grace' "rotation grace hook missing or duplicated"
+          need src/newdays.rs '#[path = "../newdays/auth/src/lib.rs"]' "src/newdays.rs does not include the tested grace logic (newdays/auth)"
+          need "$gr" 'dev { buildConfigField "boolean", "CONTROL_ALLOW_HARNESS", "true" }' "dev: the harness may not call the ControlProvider"
+          need "$gr" 'pos { buildConfigField "boolean", "CONTROL_ALLOW_HARNESS", "false" }' "pos must refuse the harness (only the updater may call)"
+          for f in flutter/android/app/src/pos/AndroidManifest.xml flutter/android/app/src/dev/AndroidManifest.xml; do
+            need "$f" 'android:name="ca.newdays.remote.control.ControlProvider"' "ControlProvider not declared"
+            need "$f" 'android:authorities="ca.newdays.fleet.remote.control"' "ControlProvider authority"
+            need "$f" 'android:permission="ca.newdays.fleet.permission.REMOTE_CONTROL" />' "ControlProvider not behind REMOTE_CONTROL"
+            need "$f" 'android:name="ca.newdays.fleet.permission.REMOTE_CONTROL"' "REMOTE_CONTROL not declared"
+          done
+          # The rotation grace constants agree between Kotlin and Rust (also a JUnit test).
+          need flutter/android/app/src/main/kotlin/ca/newdays/remote/control/ControlState.kt 'const val GRACE_CAP_MS = 86_400_000L' "Kotlin grace cap is not 24 h"
+          need newdays/auth/src/lib.rs 'pub const GRACE_CAP_MS: u64 = 86_400_000;' "Rust grace cap is not 24 h"
+          # Privacy (s4.3): passwords are never logged. HEURISTIC greps, not a proof: (1) only NewdaysControl.kt touches
+          # android.util.Log (the rest gets its `log` lambda) and nothing prints to stdout/stderr; (2) no `log(` call
+          # interpolates a password-like name; (3) the harness never logs at all.
+          cc=flutter/android/app/src/main/kotlin/ca/newdays/remote/control
+          [ -d "$cc" ] || err "control code missing: $cc"
+          set +e
+          cc_log="$(grep -rlE '(^|[^A-Za-z_.])Log\.|android\.util\.Log|println\(|System\.(out|err)|printStackTrace' "$cc" | grep -v '/NewdaysControl\.kt$')"
+          cc_hits="$(grep -rnE 'log\(.*\$\{?[A-Za-z_.]*([Pp]assword|[Pp]ending|[Pp]revious|[Aa]ctive|[Pp]lain|[^A-Za-z]pw)' "$cc")"
+          hn_log="$(grep -rnE '(^|[^A-Za-z_.])Log\.|android\.util\.Log|println\(|System\.(out|err)|printStackTrace' newdays/harness/app/src)"
+          set -e
+          [ -z "$cc_log" ] || err "control code logs outside NewdaysControl.kt (s4.3 privacy): $cc_log"
+          [ -z "$cc_hits" ] || err "control code may log a password (s4.3): $cc_hits"
+          [ -z "$hn_log" ] || err "the harness must not log (it handles passwords): $hn_log"
           # pos manifest overlay (committed file; the built APK is checked again in the android job).
           pm=flutter/android/app/src/pos/AndroidManifest.xml
           need "$pm" 'android:name="com.carriez.flutter_hbb.InputService"' "P3: InputService not removed in pos"
@@ -386,15 +421,10 @@ jobs:
         working-directory: flutter
         run: flutter pub get
 
-      # Our unit tests arrive with later waves (5.3+): cargo test of newdays/auth, Gradle JVM tests of
-      # ca.newdays.remote.core. They run automatically as soon as they exist.
+      # Wave 5.3: the rotation grace logic (newdays/auth, std only; src/newdays.rs includes the same file in the Android
+      # library). Required since 5.3.
       - name: cargo test newdays/auth
-        run: |
-          if [ -f newdays/auth/Cargo.toml ]; then
-            cargo test --manifest-path newdays/auth/Cargo.toml
-          else
-            echo "newdays/auth not present yet (wave 5.3): skipped"
-          fi
+        run: cargo test --manifest-path newdays/auth/Cargo.toml
 
       # Newdays Dart tests only (flutter/test/newdays: Support screen, theme vs branding.env). Upstream's tests are
       # not ours to gate on.

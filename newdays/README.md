@@ -105,9 +105,10 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
   CI passes both). The code itself lives in new files: `flutter/android/app/src/main/kotlin/ca/newdays/remote/`,
   `flutter/android/app/src/pos/`, `flutter/lib/newdays/`, `src/newdays.rs`. Prompt-by-prompt map (P1-P11):
   `newdays/MODIFICATIONS.md`.
-* **Testing pos before wave 5.3** (no password provider yet): pos has no password screen and requires the permanent
-  password. Install dev, set a permanent password from the Share screen menu, then install pos over it (same package
-  and key: the config and password stay). Without a permanent password nobody can connect to pos.
+* **The password in pos** (since wave 5.3): pos generates its own permanent password at the first service start and
+  hands it only to the updater (or, on dev, the test harness) through the ControlProvider (below). There is still no
+  password screen. To connect to a pos test device, read the password with the harness on a dev build, or install
+  dev first and use the harness there (same package and key: the stored password stays when pos is installed over it).
 * Branding: `newdays/config/branding.env` (app name, colours; the Dart and Kotlin colours are checked against it).
   The logo (`flutter/assets/newdays_logo.svg`, the website footer logo with the wordmark outlined to paths, Plus
   Jakarta Sans, SIL OFL 1.1) and the launcher icon (`newdays/gen_icons.py`) are placeholders: replace the files, keep
@@ -116,7 +117,8 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
 * Tests: `flutter/test/newdays/` (Support screen, logo asset, colours), `flutter/test/newdays_pos/` (run with the pos
   dart-define), `flutter/android/app/src/test/` (JUnit: chat state, pos policy incl. the fail-closed decision, event
   parsing, and since wave 5.5 the capture/input policy, the capture and input lifecycles, the frame check, the
-  pointer and key mapping; since wave 5.9 the report text golden vectors, the pending-reports store, the hand-off
+  pointer and key mapping; since wave 5.3 the password generator, the rotation state machine, the sealed password
+  store, the provider's argument and caller checks, plus `cargo test` of `newdays/auth`; since wave 5.9 the report text golden vectors, the pending-reports store, the hand-off
   bridge, the sender and the retry triggers); since wave 5.9 also `flutter/test/newdays/report_screen_test.dart`. **On every PR** the unit job runs these, the dry run (twice: the second run must change
   nothing) and the
   merged manifests of both flavors (`newdays/check_manifest.py`: pos has LAUNCHER and no accessibility service,
@@ -203,6 +205,44 @@ data shown, no prompt. After Send it shows "Sent" or "Saved, will send when onli
 * Hooks (applied by `apply-config.sh`, asserted by the unit job): `MainService` start and destroy (retry timer),
   `MainActivity.configureFlutterEngine` (channel), the flavors block (`ISSUE_AUTHORITY`, `ISSUE_PACKAGE`,
   `OWN_CERT_SHA256`), dev Share screen import and link.
+
+## Device password and the updater interface (wave 5.3)
+
+Both flavors (spec PHASE5 s4.3-s4.5; the updater's side is PHASE4 s6.1-s6.4).
+
+* **Password**: 20 characters of `[A-Za-z0-9]` from `SecureRandom`, generated at the first service start
+  (`ca.newdays.remote.control.PasswordGenerator`), stored in `files/newdays_control.json` with every password sealed by
+  AES-256-GCM under a non-exportable Android Keystore key (`KeystoreSecretBox`; the associated data binds each value to
+  its role and rotationId; atomic write; `allowBackup=false`), then set as RustDesk's permanent password through JNI
+  (`NewdaysNative.setPermanentPassword` -> the same core call as the Share screen; RustDesk keeps only a salted hash).
+  At every service start the core is set again only if its hash differs (so on **dev** a password typed on the Share
+  screen is replaced by ours at the next service start). If the Keystore key is lost (app data cleared) or the file is
+  unusable, it is moved to `.bad` and a new password is generated at the next start; the updater reports it.
+* **Rotation without lockout**: `prepareRotation` stores a pending password (not active); `commitRotation` makes it
+  active and keeps the previous one accepted; `finishRotation` ends that, at the latest **24 h after the commit**.
+  The check at login is in Rust: `src/server/connection.rs` `validate_password` (hook `rotation-grace`) asks
+  `src/newdays.rs`, whose rule is `newdays/auth` (std only, `cargo test` in CI; `src/newdays.rs` includes the same file
+  with `#[path]`, so the root `Cargo.toml`/`Cargo.lock` are unchanged). The app installs the previous password again
+  at each service start (the Rust state is per process).
+* **ControlProvider** (`ca.newdays.fleet.remote.control`, `ca.newdays.remote.control.ControlProvider`, exported behind
+  the signature permission `ca.newdays.fleet.permission.REMOTE_CONTROL`, declared in both flavor manifests). Methods
+  `getStatus`, `ensureRunning`, `getPassword`, `prepareRotation`, `commitRotation`, `finishRotation`, `abortRotation`;
+  every reply has `apiVersion` 1 and `ok`, else `error`; answers within 5 s (`busy` otherwise). Every call checks
+  the caller first: the permission, its package (`ca.newdays.fleet.updater`; dev also `ca.newdays.fleet.remote.harness`,
+  `BuildConfig.CONTROL_ALLOW_HARNESS`), `checkSignatures` and the pinned certificate (`BuildConfig.OWN_CERT_SHA256`,
+  empty = every caller refused); a refused caller gets a `SecurityException`. Error codes and edge cases:
+  `newdays/DEVIATIONS.md` (wave 5.3).
+* `getStatus`: `sessions` = authorized incoming connections (Rust `AUTHED_CONNS`); `serverRunning` = MainService runs
+  and, in pos, the forced options held; `captureMode`/`inputMode` = the path in use during a session, otherwise the path
+  the next session would take; `overlay` = `app_overlay` when "display over other apps" is granted.
+* `ensureRunning` starts MainService like boot does (pos: no prompt) and waits up to 4 s; a refused background start is
+  `start_not_allowed`.
+* Logs (`adb logcat -s NewdaysControl`) show method, rotationId, outcome and exception class names, never a password.
+* **Harness** (`newdays/harness`, dev only) now also has a control client: a rotationId field and one button per
+  method; the reply is shown on its screen (including the password, so a tester can connect; nothing is logged).
+* Hooks (applied by `apply-config.sh`, asserted by the unit job): `MainService` start (`control-service-start`, after
+  the report hook) and destroy (`control-service-stop`), `connection.rs` `rotation-grace`, the flavors block
+  (`CONTROL_ALLOW_HARNESS`).
 
 ## Running a build
 

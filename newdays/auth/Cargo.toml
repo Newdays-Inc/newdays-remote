@@ -1,0 +1,15 @@
+# NEWDAYS: rotation grace logic of the Newdays build (spec PHASE5 s4.4, wave 5.3). Pure Rust, std only, so CI can
+# `cargo test --manifest-path newdays/auth/Cargo.toml` without the Android toolchain. The Android library includes
+# src/lib.rs as a module (`#[path]` in src/newdays.rs), so it adds no dependency to the root Cargo.toml / Cargo.lock.
+# Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
+[package]
+name = "newdays_auth"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+
+# Its own workspace: not a member of the RustDesk workspace in the repository root.
+[workspace]

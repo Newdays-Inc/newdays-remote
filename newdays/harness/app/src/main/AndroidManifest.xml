@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- NEWDAYS: dev test harness (spec PHASE5 s4.6, wave 5.9). Licence: AGPL-3.0, as the rest of this repository.
+<!-- NEWDAYS: dev test harness (spec PHASE5 s4.6, wave 5.9; control client wave 5.3, s4.5). Licence: AGPL-3.0, as the rest of this repository.
      FakeIssueProvider stands in for the updater's IssueProvider (PHASE4 s6.5) for the dev build of the Newdays Support
      app, whose ISSUE_AUTHORITY / ISSUE_PACKAGE point here. Same signature permission as the updater, declared here too
      (install order does not matter; both apps carry the dev key). -->
@@ -8,6 +8,16 @@
     <permission
         android:name="ca.newdays.fleet.permission.SUBMIT_ISSUE"
         android:protectionLevel="signature" />
+
+    <!-- Wave 5.3 (PHASE5 s4.5): the control client. Same signature permission as the updater, declared here too; the
+         app's package must be visible to call its provider. -->
+    <permission
+        android:name="ca.newdays.fleet.permission.REMOTE_CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="ca.newdays.fleet.permission.REMOTE_CONTROL" />
+    <queries>
+        <package android:name="ca.newdays.fleet.remote" />
+    </queries>
 
     <application
         android:allowBackup="false"

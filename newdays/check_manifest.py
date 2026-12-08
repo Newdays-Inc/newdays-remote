@@ -2,7 +2,8 @@
 # NEWDAYS: checks a merged (text) AndroidManifest.xml of the dev or pos flavor (spec PHASE5 s10 row 5.2: pos has the
 # LAUNCHER entry, no accessibility service, no mediaProjection FGS type; s7.1, s14.2; wave 5.5: both declare
 # CAPTURE_VIDEO_OUTPUT and INJECT_EVENTS, neither CAPTURE_SECURE_VIDEO_OUTPUT; wave 5.9: the SUBMIT_ISSUE signature
-# permission declared and requested, allowBackup off, the issue provider's package in <queries>). Used by the unit job on every
+# permission declared and requested, allowBackup off, the issue provider's package in <queries>; wave 5.3: the
+# REMOTE_CONTROL signature permission and the ControlProvider behind it). Used by the unit job on every
 # PR (Gradle's processXxxDebugManifest output); the android job checks the built APKs again with aapt2.
 # Usage: check_manifest.py pos|dev path/to/AndroidManifest.xml. Exit 1 with ::error:: lines on any failure.
 # Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
@@ -65,6 +66,24 @@ def main():
     issue_pkg = "ca.newdays.fleet.updater" if flavor == "pos" else "ca.newdays.fleet.remote.harness"
     if issue_pkg not in queried:
         err("%s not in <queries> (issue provider check, wave 5.9)" % issue_pkg)
+    # Wave 5.3 (s4.5), both flavors: the updater interface. The signature permission declared here too, the provider
+    # exported only behind it, and the updater visible (the provider's caller check looks up its packages).
+    control = "ca.newdays.fleet.permission.REMOTE_CONTROL"
+    if declared.get(control) != "signature":
+        err("%s not declared with protectionLevel signature: %r" % (control, declared.get(control)))
+    providers = {name(p): p for p in app.iter("provider")}
+    cp = providers.get("ca.newdays.remote.control.ControlProvider")
+    if cp is None:
+        err("ControlProvider not declared (wave 5.3)")
+    else:
+        if cp.get(A + "authorities") != "ca.newdays.fleet.remote.control":
+            err("ControlProvider authority is %r" % cp.get(A + "authorities"))
+        if cp.get(A + "exported") != "true":
+            err("ControlProvider is not exported")
+        if cp.get(A + "permission") != control:
+            err("ControlProvider is not protected by %s: %r" % (control, cp.get(A + "permission")))
+    if "ca.newdays.fleet.updater" not in queried:
+        err("ca.newdays.fleet.updater not in <queries> (ControlProvider caller check, wave 5.3)")
     if flavor == "pos":
         if accessibility:
             err("accessibility service declared (P3): %s" % ", ".join(accessibility))
