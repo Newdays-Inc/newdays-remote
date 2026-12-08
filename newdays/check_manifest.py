@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # NEWDAYS: checks a merged (text) AndroidManifest.xml of the dev or pos flavor (spec PHASE5 s10 row 5.2: pos has the
-# LAUNCHER entry, no accessibility service, no mediaProjection FGS type; s7.1, s14.2). Used by the unit job on every
+# LAUNCHER entry, no accessibility service, no mediaProjection FGS type; s7.1, s14.2; wave 5.5: both declare
+# CAPTURE_VIDEO_OUTPUT and INJECT_EVENTS, neither CAPTURE_SECURE_VIDEO_OUTPUT). Used by the unit job on every
 # PR (Gradle's processXxxDebugManifest output); the android job checks the built APKs again with aapt2.
 # Usage: check_manifest.py pos|dev path/to/AndroidManifest.xml. Exit 1 with ::error:: lines on any failure.
 # Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
@@ -39,6 +40,14 @@ def main():
 
     if not launcher:
         err("no LAUNCHER entry")
+    # Wave 5.5 (s7.1, s2.7), both flavors: the SUNMI Remote Control permissions for consent-free capture and input.
+    for p in ("CAPTURE_VIDEO_OUTPUT", "INJECT_EVENTS"):
+        if "android.permission." + p not in perms:
+            err("%s not declared (wave 5.5: SUNMI capture/input)" % p)
+    # Provisional until open question 7: FLAG_SECURE windows stay out of the mirror, so the secure capture permission
+    # is not declared (ca.newdays.remote.CapabilityPolicy.MIRROR_FLAGS has no VIRTUAL_DISPLAY_FLAG_SECURE either).
+    if "android.permission.CAPTURE_SECURE_VIDEO_OUTPUT" in perms:
+        err("CAPTURE_SECURE_VIDEO_OUTPUT declared (FLAG_SECURE windows must stay hidden, s7.1)")
     if main_service is None:
         err("MainService missing")
     if flavor == "pos":

@@ -11,6 +11,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
 
+    <!-- Wave 5.5 (s7.1, s2.7): consent-free capture and input, granted by the SUNMI profile's Remote Control super
+         permission (signature|privileged otherwise: on any other device they stay denied, capture and input are
+         `none`, nothing is ever requested). CAPTURE_SECURE_VIDEO_OUTPUT is deliberately not declared: FLAG_SECURE
+         windows stay out of the mirror (provisional until open question 7; ca.newdays.remote.CapabilityPolicy). -->
+    <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.INJECT_EVENTS" tools:ignore="ProtectedPermissions" />
+
     <application>
         <!-- P3: no accessibility service. Input comes through INJECT_EVENTS (wave 5.5). The InputService class stays
              compiled (MainService/MainActivity reference it; InputService.ctx stays null), the system never binds it. -->

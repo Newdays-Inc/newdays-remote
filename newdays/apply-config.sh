@@ -222,7 +222,7 @@ edit(SERVER_PAGE, r'child: (?:isAndroid \|\| )?client\.isFileTransfer \|\| !clie
 # (after the spacer that ends the column), tappable to open our source. Plain English: no translate() key fits.
 # 12 px; #555555 on the white light-theme background is 7.4:1, #B0B0B0 on the dark theme's #18191E is 8:1 (both above
 # WCAG AA 4.5:1; the theme follows the system on Android). The builder's `context` picks the theme.
-SOURCE_URL = "https://github.com/jaselee0905/newdays-remote"
+SOURCE_URL = "https://github.com/Newdays-Inc/newdays-remote"
 NOTICE_IMPORT = "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS: licence notice link"
 edit(SERVER_PAGE, r"import 'package:provider/provider\.dart';(?:\r?\nimport 'package:url_launcher/[^\r\n]*// NEWDAYS[^\r\n]*)?",
      "import 'package:provider/provider.dart';\n" + NOTICE_IMPORT)
@@ -341,6 +341,12 @@ for f in ("src/newdays.rs",
           "flutter/android/app/src/main/res/drawable/newdays_stat.xml",
           _KR + "PosService.kt", _KR + "PosPolicy.kt", _KR + "PosEvents.kt", _KR + "PosNotification.kt",
           _KR + "NewdaysNative.kt", _KR + "NewdaysColors.kt", _KR + "chat/ChatOverlay.kt", _KR + "chat/ChatState.kt",
+          _KR + "CapabilityPolicy.kt", _KR + "capture/CaptureSource.kt", _KR + "capture/MirrorCapture.kt",
+          _KR + "capture/FrameCheck.kt", _KR + "capture/NewdaysCapture.kt", _KR + "capture/CaptureLifecycle.kt",
+          _KR + "input/InputSink.kt", _KR + "input/InputLifecycle.kt", _KR + "input/HeldKeys.kt",
+          _KR + "input/InjectInputSink.kt", _KR + "input/PointerMapper.kt", _KR + "input/KeyPlan.kt",
+          _KR + "input/InjectQueue.kt", _KR + "input/InjectOutcome.kt",
+          _KR + "input/NewdaysInput.kt", "flutter/android/app/src/dev/AndroidManifest.xml",
           "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
           "flutter/lib/newdays/theme.dart",
           "flutter/assets/newdays_logo.svg", "flutter/assets/LEGAL.txt"):
@@ -420,6 +426,58 @@ hook(MAIN_DART, "import 'models/platform_model.dart';",
 hook(MAIN_DART, 'void runMobileApp() async {',
      '  if (isNewdaysPos) { await runNewdaysSupportApp(); return; } // NEWDAYS: pos-ui (Newdays Support app, s14)')
 
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 5.5: consent-free capture and input with the SUNMI Remote Control grant (spec PHASE5 s7.1, s2.7), both flavors.
+# CapabilityPolicy (ca.newdays.remote) picks the path per session: CAPTURE_VIDEO_OUTPUT -> MirrorCapture (DisplayManager
+# AUTO_MIRROR|PUBLIC into an ImageReader, frames to the same FFI.onVideoFrameUpdate as stock), INJECT_EVENTS ->
+# InjectInputSink (untargeted InputManager.injectInputEvent). Without a grant: pos `none` (never a dialog), dev
+# upstream's MediaProjection and accessibility paths, untouched. The permissions are declared by the flavor manifest
+# overlays (src/dev, src/pos).
+# MainService: a helper method (block) + start/stop/destroy hooks around upstream's capture; the three InputService
+# calls run only when NewdaysInput did not inject.
+block(MS, '    private var isHalfScale: Boolean? = null;', [
+    '    // NEWDAYS: capture begin (wave 5.5, spec PHASE5 s7.1; logic in ca.newdays.remote.capture.NewdaysCapture)',
+    '    // Consent-free capture chosen by CapabilityPolicy (SUNMI CAPTURE_VIDEO_OUTPUT): MirrorCapture feeds the same',
+    '    // FFI.onVideoFrameUpdate path as the stock ImageReader. Null: not ours, the stock MediaProjection path runs (dev).',
+    '    // False: no capture (pos without the grant: `none`, never the consent).',
+    '    // Raw frames are enabled BEFORE the mirror starts or resumes, so its first frame reaches the core.',
+    '    // On success this repeats the bookkeeping at the end of upstream startCapture (_isStart, raw frames, clipboard):',
+    '    // if upstream adds a step there, add it here too.',
+    '    private fun newdaysStartCapture(): Boolean? {',
+    '        updateScreenInfo(resources.configuration.orientation)',
+    '        FFI.setFrameRawEnable("video", true)',
+    '        val started = ca.newdays.remote.capture.NewdaysCapture.start(this, SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi)',
+    '        if (started != true) FFI.setFrameRawEnable("video", false)',
+    '        if (started == true) {',
+    '            _isStart = true',
+    '            MainActivity.rdClipboardManager?.setCaptureStarted(true)',
+    '        }',
+    '        return started',
+    '    }',
+    '    // NEWDAYS: capture end',
+], "capture")
+hook(MS, '    private fun startCapture(inVoiceCall: Boolean): Boolean {',
+     '        if (!isStart) newdaysStartCapture()?.let { return it } // NEWDAYS: capture-start (mirror, or none in pos; null = the stock MediaProjection path)')
+hook(MS, '    fun stopCapture() {',
+     '        ca.newdays.remote.capture.NewdaysCapture.stop() // NEWDAYS: capture-stop (stop the mirror frames; it is freed 30 s after the last session)')
+hook(MS, '                Log.d(logTag, "from rust:stop_capture")',
+     '                ca.newdays.remote.capture.NewdaysCapture.onSessionsEnded() // NEWDAYS: capture-sessions-ended (every session ended: retry the mirror and re-decide input next time)')
+# Every session end (Rust remove_connection, src/newdays.rs; both flavors): release that session's held finger/keys.
+hook(MS, '        when (name) {',
+     '            ca.newdays.remote.PosEvents.EVT_REMOVE_CONNECTION -> ca.newdays.remote.input.NewdaysInput.releaseHeld() // NEWDAYS: input-session-end (lift a held finger and keys)')
+# pos keeps capture at the real screen size (scale 1): no mid-session coordinate change between Rust, the supporter's
+# client and injection (CapabilityPolicy.halfScale; wave 5.5 device test: clicks landed scaled twice).
+replace_line(MS, '                val halfScale = arg1.toBoolean()',
+             '                val halfScale = ca.newdays.remote.CapabilityPolicy.halfScale(BuildConfig.NEWDAYS_POS, arg1.toBoolean()) // NEWDAYS: pos-full-scale (capture and input at scale 1 in pos)')
+hook(MS, '        super.onDestroy()',
+     '        ca.newdays.remote.capture.NewdaysCapture.release() // NEWDAYS: capture-release (free the mirror with the service)')
+replace_line(MS, '                    InputService.ctx?.onTouchInput(mask, x, y)',
+             '                    if (!ca.newdays.remote.input.NewdaysInput.touch(this, mask, x, y)) InputService.ctx?.onTouchInput(mask, x, y) // NEWDAYS: input-touch (INJECT_EVENTS, else stock)')
+replace_line(MS, '                    InputService.ctx?.onMouseInput(mask, x, y)',
+             '                    if (!ca.newdays.remote.input.NewdaysInput.mouse(this, mask, x, y)) InputService.ctx?.onMouseInput(mask, x, y) // NEWDAYS: input-mouse (INJECT_EVENTS, else stock)')
+replace_line(MS, '        InputService.ctx?.onKeyEvent(input)',
+             '        if (!ca.newdays.remote.input.NewdaysInput.key(this, input)) InputService.ctx?.onKeyEvent(input) // NEWDAYS: input-key (INJECT_EVENTS, else stock)')
+
 # Self-check: every hook, block and replaced line is present exactly once.
 for path, line in HOOKS + REPLACED:
     if _read(path).replace("\r\n", "\n").count(line + "\n") != 1:
@@ -478,6 +536,7 @@ print("server config applied (3 values set, locked: %s; local: %s; built-in: %s;
       "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
-print("wave 5.2 applied: flavors dev/pos, %d hooks, %d replaced lines (pos: Newdays Support app, zero prompts, "
-      "headless start, minimal notification, native chat window)" % (len(HOOKS), len(REPLACED)))
+print("wave 5.2/5.5 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, zero "
+      "prompts, headless start, minimal notification, native chat window; both: SUNMI mirror capture and injected "
+      "input when granted)" % (len(HOOKS), len(REPLACED), len(BLOCKS)))
 PY

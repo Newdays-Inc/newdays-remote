@@ -5,7 +5,7 @@ Newdays. It is licensed under the GNU Affero General Public License, version 3 (
 see the licence text in the source repository (file LICENCE).
 
 Source code of this program, for every released version (one tag per version):
-  https://github.com/jaselee0905/newdays-remote
+  https://github.com/Newdays-Inc/newdays-remote
 
 The list of changes made to RustDesk, with dates, is in newdays/MODIFICATIONS.md in that repository.
 This program is not endorsed by or affiliated with the RustDesk project.

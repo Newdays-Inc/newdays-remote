@@ -9,7 +9,8 @@
 //
 // Focus: the window is not focusable (key events, e.g. a barcode scanner, keep going to the POS) until the merchant
 // taps the text field. It gives focus back (FLAG_NOT_FOCUSABLE on again, keyboard hidden) after every send (button or
-// keyboard action), on X, on BACK, when the keyboard is hidden, and on a touch outside the window.
+// keyboard action), on X, on BACK, when the keyboard is hidden, on a touch outside the window, when the window loses
+// focus any other way, and after IDLE_RELEASE_MS (25 s) without a keystroke or tap in it.
 // The message text is never logged.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.chat
@@ -21,7 +22,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -50,6 +53,13 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
     private var scroll: ScrollView? = null
     private var input: EditText? = null
     private var imeWasVisible = false
+
+    // Gives key focus back to the POS when the merchant leaves the field alone (a forgotten tap must not swallow scans).
+    private val idleRelease = Runnable { setWindowFocusable(false, null) }
+
+    /** True while the window takes key focus (FLAG_NOT_FOCUSABLE off). */
+    private val takesKeyFocus: Boolean
+        get() = params?.let { (it.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0 } ?: false
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
@@ -85,6 +95,7 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
 
     fun hide() {
         val view = root ?: return
+        view.removeCallbacks(idleRelease)
         hideKeyboard()
         try {
             wm.removeView(view)
@@ -191,6 +202,12 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) { send(); true } else false
             }
+            // Typing on the soft keyboard reaches the field through its input connection, not as key events.
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) = onActivity()
+            })
         }
         row.addView(field, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val sendButton = Button(ctx).apply {
@@ -262,6 +279,8 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
                 Log.w(TAG, "chat window update failed: ${e.javaClass.simpleName}")
             }
         }
+        view.removeCallbacks(idleRelease)
+        if (focusable) view.postDelayed(idleRelease, IDLE_RELEASE_MS)
         if (focusable && focusView != null) {
             focusView.requestFocus()
             focusView.post {
@@ -271,6 +290,14 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
         } else if (!focusable) {
             hideKeyboard()
         }
+    }
+
+    /** A keystroke or a tap in the window while it has key focus: restart the idle timer. */
+    private fun onActivity() {
+        val view = root ?: return
+        if (!takesKeyFocus) return
+        view.removeCallbacks(idleRelease)
+        view.postDelayed(idleRelease, IDLE_RELEASE_MS)
     }
 
     private fun hideKeyboard() {
@@ -303,9 +330,23 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
         scroll?.post { scroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    /** Root view: BACK while the window has focus gives focus back to the POS (the window stays). */
+    /**
+     * Root view: BACK while the window has focus gives focus back to the POS (the window stays); so does losing window
+     * focus any other way. Keys and taps restart the idle timer.
+     */
     private inner class Panel : LinearLayout(ctx) {
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            if (!hasWindowFocus && takesKeyFocus) post { setWindowFocusable(false, null) }
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) onActivity()
+            return super.dispatchTouchEvent(event)
+        }
+
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            onActivity()
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                 if (event.action == KeyEvent.ACTION_UP) setWindowFocusable(false, null)
                 return true
@@ -359,5 +400,8 @@ class ChatOverlay(context: Context, private val onSend: (String) -> Unit) {
         private const val TAG = "NewdaysChat"
         private const val WIDTH_DP = 340
         private const val HEIGHT_DP = 420
+
+        /** Key focus goes back to the POS after this long without a keystroke or tap in the window. */
+        private const val IDLE_RELEASE_MS = 25_000L
     }
 }

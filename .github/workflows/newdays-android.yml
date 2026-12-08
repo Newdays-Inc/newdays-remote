@@ -156,8 +156,8 @@ jobs:
           [ "$n" = 1 ] || err "Share screen spacer found $n times in $srv (expected 1)"
           grep -A1 -F 'SizedBox.fromSize(size: const Size(0, 15.0)),' "$srv" | tr -d '\r' | sed -n 2p \
             | grep -F '// NEWDAYS: licence notice' \
-            | grep -F "launchUrl(Uri.parse('https://github.com/jaselee0905/newdays-remote'))" \
-            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/jaselee0905/newdays-remote'" \
+            | grep -F "launchUrl(Uri.parse('https://github.com/Newdays-Inc/newdays-remote'))" \
+            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/Newdays-Inc/newdays-remote'" \
             | grep -F 'fontSize: 12' | grep -F 'const Color(0xFF555555)' >/dev/null \
             || err "licence notice missing on the Share screen (or not right after its spacer, or not 12 px #555555)"
 
@@ -216,6 +216,64 @@ jobs:
           after flutter/lib/main.dart "import 'models/platform_model.dart';" "import 'newdays/support_app.dart'; // NEWDAYS" "pos Support app import missing"
           after flutter/lib/main.dart 'void runMobileApp() async {' \
             'if (isNewdaysPos) { await runNewdaysSupportApp(); return; } // NEWDAYS' "P1/P9: pos does not run the Support app before upstream start-up"
+          # ---- Wave 5.5: SUNMI capture and input (both flavors). Hooks around upstream's capture and input calls.
+          ms="$kt/MainService.kt"
+          after "$ms" '    private var isHalfScale: Boolean? = null;' '// NEWDAYS: capture begin' "capture helper block missing (newdaysStartCapture)"
+          need "$ms" '    // NEWDAYS: capture end' "capture helper block not closed"
+          # Raw frames are enabled right before the mirror starts or resumes (else its first frame is dropped).
+          after "$ms" '        FFI.setFrameRawEnable("video", true)' \
+            'val started = ca.newdays.remote.capture.NewdaysCapture.start(this, SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi)' \
+            "capture helper does not enable raw frames before asking NewdaysCapture (CapabilityPolicy)"
+          after "$ms" '    private fun startCapture(inVoiceCall: Boolean): Boolean {' \
+            'if (!isStart) newdaysStartCapture()?.let { return it } // NEWDAYS: capture-start' "startCapture does not try the SUNMI mirror first"
+          after "$ms" '    fun stopCapture() {' 'ca.newdays.remote.capture.NewdaysCapture.stop() // NEWDAYS: capture-stop' "stopCapture does not stop the mirror"
+          after "$ms" '        super.onDestroy()' 'ca.newdays.remote.capture.NewdaysCapture.release() // NEWDAYS: capture-release' "onDestroy does not free the mirror"
+          after "$ms" '                Log.d(logTag, "from rust:stop_capture")' \
+            'ca.newdays.remote.capture.NewdaysCapture.onSessionsEnded() // NEWDAYS: capture-sessions-ended' "end of all sessions not passed to NewdaysCapture"
+          after "$ms" '        when (name) {' \
+            'ca.newdays.remote.PosEvents.EVT_REMOVE_CONNECTION -> ca.newdays.remote.input.NewdaysInput.releaseHeld() // NEWDAYS: input-session-end' \
+            "a session end does not release the injected finger and keys"
+          need "$ms" 'val halfScale = ca.newdays.remote.CapabilityPolicy.halfScale(BuildConfig.NEWDAYS_POS, arg1.toBoolean()) // NEWDAYS' \
+            "pos may still halve the capture (input coordinates scaled twice)"
+          [ "$(grep -c 'val halfScale = ' "$ms" || true)" = 1 ] || err "MainService.kt: more than one halfScale assignment"
+          # pos must let the session end through to that branch (its hook consumes chat only).
+          need flutter/android/app/src/main/kotlin/ca/newdays/remote/PosEvents.kt 'fun isOurs(name: String): Boolean = name == EVT_CHAT' \
+            "pos consumes the session end before MainService releases injected input"
+          need "$ms" 'if (!ca.newdays.remote.input.NewdaysInput.touch(this, mask, x, y)) InputService.ctx?.onTouchInput(mask, x, y) // NEWDAYS' "touch input not routed to InjectInputSink"
+          need "$ms" 'if (!ca.newdays.remote.input.NewdaysInput.mouse(this, mask, x, y)) InputService.ctx?.onMouseInput(mask, x, y) // NEWDAYS' "mouse input not routed to InjectInputSink"
+          need "$ms" 'if (!ca.newdays.remote.input.NewdaysInput.key(this, input)) InputService.ctx?.onKeyEvent(input) // NEWDAYS' "key input not routed to InjectInputSink"
+          # Every upstream InputService input call in MainService goes through NewdaysInput (no unguarded call left):
+          # exactly 3 InputService.ctx uses in the whole file, each one of the guarded lines.
+          n="$(grep -cF 'InputService.ctx' "$ms" || true)"
+          [ "$n" = 3 ] || err "MainService.kt: InputService.ctx used $n times (expected 3, all guarded by NewdaysInput)"
+          for call in onTouchInput onMouseInput onKeyEvent; do
+            n="$(grep -cF "InputService.ctx?.$call(" "$ms" || true)"
+            [ "$n" = 1 ] || err "MainService.kt: InputService.ctx?.$call called $n times (expected 1, guarded)"
+            grep -F "InputService.ctx?.$call(" "$ms" | grep -qF 'ca.newdays.remote.input.NewdaysInput.' || err "MainService.kt: unguarded InputService.ctx?.$call"
+          done
+          # Mirror flags in one constant: AUTO_MIRROR | PUBLIC, never VIRTUAL_DISPLAY_FLAG_SECURE (provisional, open
+          # question 7); our capture code never uses MediaProjection (no consent path, P2).
+          cap=flutter/android/app/src/main/kotlin/ca/newdays/remote
+          need "$cap/CapabilityPolicy.kt" 'const val MIRROR_FLAGS = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC' "mirror flags are not AUTO_MIRROR | PUBLIC"
+          need "$cap/capture/MirrorCapture.kt" 'r.surface, CapabilityPolicy.MIRROR_FLAGS)' "MirrorCapture does not use CapabilityPolicy.MIRROR_FLAGS"
+          # Same pattern as the zero-prompt check below: the directories must exist, grep exit 2 (an error) fails, any
+          # hit fails. The display flags live only in CapabilityPolicy.MIRROR_FLAGS (pinned above); no Newdays code uses the
+          # secure flag constant (comments may name it).
+          cm_dirs=("$cap/capture" "$cap/input")
+          for d in "${cm_dirs[@]}"; do [ -d "$d" ] || err "capture/input check: $d missing"; done
+          set +e; cm_hits="$(grep -rnE 'VIRTUAL_DISPLAY_FLAG|android\.media\.projection|createScreenCaptureIntent' "${cm_dirs[@]}")"; cm_rc=$?; set -e
+          if [ "$cm_rc" -gt 1 ]; then err "capture/input grep failed (exit $cm_rc)"; fi
+          [ -z "$cm_hits" ] || err "capture/input code uses a display flag outside CapabilityPolicy, or MediaProjection (s7.1, P2): $cm_hits"
+          set +e; sec_hits="$(grep -rnF 'DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE' flutter/android/app/src/main/kotlin/ca)"; sec_rc=$?; set -e
+          if [ "$sec_rc" -gt 1 ]; then err "secure-flag grep failed (exit $sec_rc)"; fi
+          [ -z "$sec_hits" ] || err "Newdays code uses VIRTUAL_DISPLAY_FLAG_SECURE (provisional, open question 7): $sec_hits"
+          for f in flutter/android/app/src/pos/AndroidManifest.xml flutter/android/app/src/dev/AndroidManifest.xml; do
+            need "$f" '<uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT"' "CAPTURE_VIDEO_OUTPUT not declared"
+            need "$f" '<uses-permission android:name="android.permission.INJECT_EVENTS"' "INJECT_EVENTS not declared"
+            # The closing quote is part of the pattern on purpose: it matches a declaration
+            # (android:name="android.permission.CAPTURE_SECURE_VIDEO_OUTPUT") but not the manifests' comments about it.
+            ! grep -qF 'CAPTURE_SECURE_VIDEO_OUTPUT"' "$f" || err "$f: CAPTURE_SECURE_VIDEO_OUTPUT declared (s7.1)"
+          done
           # pos manifest overlay (committed file; the built APK is checked again in the android job).
           pm=flutter/android/app/src/pos/AndroidManifest.xml
           need "$pm" 'android:name="com.carriez.flutter_hbb.InputService"' "P3: InputService not removed in pos"
@@ -710,6 +768,13 @@ jobs:
           fgs="$(attr_of com.carriez.flutter_hbb.MainService foregroundServiceType "$pos")"
           echo "pos MainService: $fgs"
           [ "$(num "$fgs")" = "$((0x40000000))" ] || err "pos: MainService foregroundServiceType is not specialUse only (s7.1): $fgs"
+          # Wave 5.5, both flavors: the SUNMI Remote Control permissions (consent-free capture and input); never the secure
+          # capture permission (FLAG_SECURE windows stay hidden, provisional until open question 7).
+          for perm in CAPTURE_VIDEO_OUTPUT INJECT_EVENTS; do
+            grep -qF "\"android.permission.$perm\"" <<<"$pos" || err "pos: $perm not declared (wave 5.5)"
+            grep -qF "\"android.permission.$perm\"" <<<"$dev" || err "dev: $perm not declared (wave 5.5)"
+          done
+          grep -qF '"android.permission.CAPTURE_SECURE_VIDEO_OUTPUT"' <<<"$pos$dev" && err "CAPTURE_SECURE_VIDEO_OUTPUT declared (s7.1)"
           # dev: stock declarations kept (dev = today's behaviour).
           grep -qF 'com.carriez.flutter_hbb.InputService' <<<"$dev" || err "dev: InputService missing (dev must stay stock)"
           grep -qF '"android.intent.category.LAUNCHER"' <<<"$dev" || err "dev: no LAUNCHER entry"

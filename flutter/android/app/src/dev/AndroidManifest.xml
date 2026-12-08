@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NEWDAYS: dev flavor manifest overlay, merged over src/main/AndroidManifest.xml (spec PHASE5 s7.1, wave 5.5).
+     Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
+     dev keeps every stock declaration; it only adds the two SUNMI Remote Control permissions, so a dev build on a
+     profiled device uses the same consent-free capture and input as pos (ca.newdays.remote.CapabilityPolicy). They are
+     signature|privileged: on any other device they stay denied and dev takes upstream's MediaProjection and
+     accessibility paths, as stock. CAPTURE_SECURE_VIDEO_OUTPUT is deliberately not declared (provisional until open
+     question 7). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.INJECT_EVENTS" tools:ignore="ProtectedPermissions" />
+
+</manifest>

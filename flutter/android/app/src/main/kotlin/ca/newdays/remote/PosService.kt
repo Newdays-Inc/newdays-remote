@@ -89,7 +89,8 @@ object PosService {
 
     /**
      * MainService.onStartCommand (pos): start the rendezvous service and return. Never requests the MediaProjection
-     * consent (P2); capture stays `none` until wave 5.5. START_STICKY: Android restarts the service if it is killed
+     * consent (P2); capture is the SUNMI mirror when granted, else `none` (wave 5.5, ca.newdays.remote.capture).
+     * START_STICKY: Android restarts the service if it is killed
      * (newdays/DEVIATIONS.md). When the forced options did not hold, the service stops instead (no server).
      */
     fun onStartCommand(service: Service): Int {
@@ -125,7 +126,8 @@ object PosService {
             }
             null -> {}
         }
-        // Ours are consumed (bad payloads included); add_connection and the rest go on to the stock handler.
+        // Chat is consumed (bad payloads included); add_connection, the session end and the rest go on to MainService's
+        // own handler (the session end: its wave 5.5 branch releases that session's injected input).
         return PosEvents.isOurs(name)
     }
 

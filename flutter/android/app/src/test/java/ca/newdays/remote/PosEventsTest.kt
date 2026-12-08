@@ -60,8 +60,9 @@ class PosEventsTest {
     @Test
     fun onlyOurEventsAreConsumed() {
         assertTrue(PosEvents.isOurs("newdays_chat"))
-        assertTrue(PosEvents.isOurs("newdays_remove_connection"))
-        // add_connection is observed only: the stock handler must still run.
+        // The session end and add_connection are observed only: MainService's own handler must still run (the
+        // session end releases that session's injected input, wave 5.5).
+        assertFalse(PosEvents.isOurs("newdays_remove_connection"))
         assertFalse(PosEvents.isOurs("add_connection"))
         assertFalse(PosEvents.isOurs("on_client_remove"))
     }

@@ -31,8 +31,8 @@ object PosPolicy {
         "enable-audio" to "N",
         // s4.1: no direct IP access.
         "direct-server" to "N",
-        // For wave 5.5 (input through INJECT_EVENTS, never the accessibility service in pos): pinned now so a stored
-        // option cannot switch remote input off once 5.5 lands. No effect in 5.2 (no input path yet).
+        // Wave 5.5: remote input through INJECT_EVENTS (never the accessibility service in pos); pinned so a stored
+        // option cannot switch it off.
         "enable-keyboard" to "Y",
     )
 

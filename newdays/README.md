@@ -86,16 +86,17 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
   no accessibility service, no mediaProjection/microphone service type (the pos manifest overlay
   `flutter/android/app/src/pos/AndroidManifest.xml` removes them). Options are locked at service start:
   `approve-mode=password`, `verification-method=use-permanent-password`, file transfer off, clipboard on, audio off,
-  direct IP off (and keyboard on, for wave 5.5). **Fail closed**: the locks are read back before the server starts;
-  if any does not hold, the server is not started and the service stops. Screen capture is `none` until wave 5.5
-  (SUNMI); pos never falls back to the MediaProjection consent. The service is sticky (Android restarts it after a
+  direct IP off, keyboard (remote input) on. **Fail closed**: the locks are read back before the server starts;
+  if any does not hold, the server is not started and the service stops. Screen capture and input use the SUNMI
+  grant (wave 5.5, below); without it they are `none`, and pos never falls back to the MediaProjection consent or the
+  accessibility settings. The service is sticky (Android restarts it after a
   low-memory kill) and also restarts on boot, after an update and when the app opens.
 * **Chat in pos**: upstream's chat window lives in the Flutter UI, which is not running while the merchant is in the
   POS app, so pos shows its own small chat window (`ca.newdays.remote.chat.ChatOverlay`, a system overlay in the
   Newdays colours) when the supporter sends a message. It needs the "display over other apps" permission, which the
   SUNMI profile grants (wave 5.4); without it the message is dropped silently, never a prompt. The window takes key
-  focus only while the merchant types; after a send, X, BACK or hiding the keyboard, keys and the barcode scanner go
-  back to the POS.
+  focus only while the merchant types; after a send, X, BACK, hiding the keyboard, losing focus or 25 s without a
+  keystroke or tap, keys and the barcode scanner go back to the POS.
 * Every pos behaviour is reached through a `// NEWDAYS` hook in an upstream file, applied by `apply-config.sh`:
   mostly one inserted line, some upstream lines replaced in place by a guarded version (listed in
   `newdays/MODIFICATIONS.md`), and one marked block (the Gradle flavors). Kotlin hooks check
@@ -113,11 +114,57 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
   logo with `git add -f`.
 * Tests: `flutter/test/newdays/` (Support screen, logo asset, colours), `flutter/test/newdays_pos/` (run with the pos
   dart-define), `flutter/android/app/src/test/` (JUnit: chat state, pos policy incl. the fail-closed decision, event
-  parsing). **On every PR** the unit job runs these, the dry run (twice: the second run must change nothing) and the
+  parsing, and since wave 5.5 the capture/input policy, the capture and input lifecycles, the frame check, the
+  pointer and key mapping). **On every PR** the unit job runs these, the dry run (twice: the second run must change
+  nothing) and the
   merged manifests of both flavors (`newdays/check_manifest.py`: pos has LAUNCHER and no accessibility service,
   InputService, floating window, RECORD_AUDIO or mediaProjection type; dev keeps the stock declarations). **PRs build
   no APK** (that needs the secrets): the built APKs' manifests are checked again with aapt2 on `workflow_dispatch`
   and tags only.
+
+## Capture and input with the SUNMI grant (wave 5.5)
+
+Both flavors. The SUNMI DMP profile's Remote Control super permission grants our package `CAPTURE_VIDEO_OUTPUT` and
+`INJECT_EVENTS` (declared in `flutter/android/app/src/pos/` and `src/dev/AndroidManifest.xml`; both are
+signature|privileged, so on any other device they stay denied). `ca.newdays.remote.CapabilityPolicy` (pure, JUnit)
+picks the path per session:
+
+| | granted | not granted (or the mirror/injection failed) |
+|---|---|---|
+| capture, pos | `mirror` | `none` (never the MediaProjection consent) |
+| capture, dev | `mirror` | `media_projection` (upstream, unchanged) |
+| input, pos | `inject` | `none` (pos has no accessibility service) |
+| input, dev | `inject` | `accessibility` when upstream's InputService is on, else `none` |
+
+* **Capture** (`ca.newdays.remote.capture`): `MirrorCapture` creates a virtual display with
+  `AUTO_MIRROR | PUBLIC` (one constant, `CapabilityPolicy.MIRROR_FLAGS`; **no** `VIRTUAL_DISPLAY_FLAG_SECURE`, so
+  `FLAG_SECURE` windows such as a payment screen stay black: provisional until the owner answers spec open question 7)
+  into an `ImageReader`, and hands every frame to `FFI.onVideoFrameUpdate`, the same call upstream's MediaProjection
+  reader uses. No consent, no MediaProjection. It starts when the first session is authorized (upstream's
+  `startCapture`), pauses when the last one ends (`stopCapture`, from Rust's `stop_capture`: the display loses its
+  surface) and is freed 30 s later; a reconnect within 30 s resumes it and re-sends the newest frame, so a still
+  screen shows at once. Rotation and half-scale changes restart it at the new size (upstream's
+  `updateScreenInfo`). pos always captures at the real screen size (no half scale), so the supporter's
+  coordinates are screen pixels. First-frame check: no non-black frame within 3 s makes dev fall back to MediaProjection; pos
+  keeps the mirror (a dark or off screen is not a failure, and pos has nothing to fall back to).
+* **Input** (`ca.newdays.remote.input`): `InjectInputSink` maps upstream's pointer and key events (same masks and
+  behaviour as upstream's accessibility `InputService`: left click/drag = touch, right click = long press, back,
+  middle click = HOME / held = RECENTS, wheel = short swipe, touch-controller pans; keys and text through
+  `KeyCharacterMap`) to real `MotionEvent`/`KeyEvent`s injected untargeted (hidden `InputManager.injectInputEvent`,
+  through reflection; `Instrumentation` injects targeted at our own app since Android 13) on one background thread
+  (queued in order; a run of drag moves collapses to the newest, so a fast drag does not lag). A
+  self-test (a hover outside every window) runs first; a refusal (no permission, the injection method unreachable, or
+  the self-test event not taken) switches the session to the fallback; a touch or key up the system does not take is
+  tried once more (a touch is then cancelled), so nothing stays pressed.
+  Keys go through an allowlist (typing, editing, navigation, BACK/HOME/recents, F1-F12, modifiers, volume): power,
+  sleep, assistant, settings, telephony and every other key are never injected. A finger or key still down when a
+  session ends (any session) is released. Differences from upstream: `newdays/DEVIATIONS.md`.
+* Logcat shows the choice: `adb logcat -s NewdaysCapture NewdaysInput` prints `captureMode=...` and `inputMode=...`.
+* Hooks (all in `MainService.kt`, applied by `apply-config.sh`, asserted by the unit job): a marked helper method
+  `newdaysStartCapture()`, the first line of `startCapture(inVoiceCall)`, `stopCapture()` and after
+  `super.onDestroy()`, a line in the `stop_capture` branch of `rustSetByName` (all sessions ended), a
+  `newdays_remove_connection` branch in its `when` (one session ended), and the three `InputService.ctx?.on...`
+  calls of `rustPointerInput`/`rustKeyEventInput`, which now run only when `NewdaysInput` did not inject.
 
 ## Running a build
 
