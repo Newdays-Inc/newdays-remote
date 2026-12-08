@@ -122,8 +122,9 @@ class ChatStateTest {
         s.onAuthorized(1, false)
         s.onIncoming(1, "a")
         s.clear()
-        assertEquals(0, s.messages.size)
-        assertEquals(false, s.hasSession)
-        assertEquals(null, s.onReply("x"))
+        assertTrue(s.messages.isEmpty())
+        assertFalse(s.hasSession)
+        assertNull(s.replyTarget)
+        assertNull(s.onReply("x"))
     }
 }
