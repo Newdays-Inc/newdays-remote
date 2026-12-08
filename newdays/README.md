@@ -61,9 +61,9 @@ Spec: Phase 5 of the Newdays fleet project (kept outside this repo). Modificatio
   `DEV_KEY_ALIAS`, `DEV_KEY_PASSWORD`. Release signing keys never go to GitHub.
 * **Downloads are encrypted.** Artifacts of a public repo are downloadable by any signed-in GitHub user and the APK
   contains the server address, so the workflow uploads only `*.apk.enc` (AES-256-CBC, PBKDF2) and a `SHA256SUMS` of
-  the encrypted file, using the secret `ARTIFACT_PASSPHRASE`. Release assets will follow the same rule.
+  the encrypted file, using the secret `ARTIFACT_PASSPHRASE`. Release assets follow the same rule (wave 5.6, "Releasing" below).
 * Pull requests only run the `unit` job (tests and an `apply-config.sh` dry run with placeholder values); they use no
-  secrets. The APK is built on `workflow_dispatch` and on tags `v*`.
+  secrets. The dev APKs are built on `workflow_dispatch`; the release build runs on tags `v*` ("Releasing" below).
 * **Environment `dev-build`** (job `environment: dev-build`). The job works with repository-level secrets too;
   environment secrets override repository secrets with the same name. Referencing an environment that does not exist
   makes GitHub create it (without protection rules) on the first run. Owner click-path: repo Settings > Environments >
@@ -299,6 +299,47 @@ encrypted APKs, `newdays-remote-DEV-...-arm64.apk.enc` (stock UI) and `newdays-r
 Support), and since wave 5.9 the test harness `newdays-remote-HARNESS-....apk.enc`, with one `SHA256SUMS`.
 
 Version: `versionCode = major*1_000_000 + minor*10_000 + patch*100 + VERSION_REV`, `versionName = <upstream>-nd.<rev>`.
+
+## Releasing (wave 5.6)
+
+A release is a tag `v<versionName>` (for example `v1.5.3-nd.0`: `v` + `<UPSTREAM_TAG>-nd.<VERSION_REV>` from
+`newdays/config/upstream.env`; any other tag name is refused). Pushing the tag runs `newdays-android.yml` in **release
+mode**: the dev build is not run, no dev key is touched, and the real key is never on GitHub.
+
+1. `plan` job (a minute): **fails** unless the repository **variable** `NEWDAYS_RELEASE_CERT_SHA256` is 64 hex
+   characters (the SHA-256 of the owner's release certificate, a public fingerprint; set by the owner in wave 5.8), and
+   unless the tag is `v<versionName>`. Nothing is built when it fails.
+2. `android-arm64` (release mode): `apply-config.sh` bakes that value as `BuildConfig.OWN_CERT_SHA256`; one **unsigned**
+   `pos` APK is built (no `key.properties` exists, the hook `unsigned-release` lets Gradle produce an unsigned APK);
+   checks: no signature, package, versionCode/versionName, label, the pin is in the dex, the pos manifest is intact.
+3. `publish` job: creates the GitHub Release of the tag with exactly three assets and AGPL release notes (links to the
+   tag's source tree and archive, to `MODIFICATIONS.md`, and the SHA-256 of the assets):
+
+   | Asset | What |
+   |---|---|
+   | `newdays-remote-POS-<versionName>-arm64.apk.enc` | the unsigned APK, **encrypted** like every other download (the APK holds the server address and this repo is public; same `ARTIFACT_PASSPHRASE`) |
+   | `OWN_CERT_SHA256.txt` | the pin baked into that APK (one line, 64 lowercase hex) |
+   | `SHA256SUMS` | SHA-256 of the two files above (so the pin file is bound to the same release as the APK) |
+
+**Owner path (about 5 minutes per release):** download the three assets into one folder, run `tools/sign-remote.ps1` from
+the private repository (it checks both hashes, decrypts, refuses a key whose certificate is not both the baked pin and
+`FLEET_RELEASE_CERT_SHA256`, aligns, signs with `apksigner`, verifies and re-checks the signer), then upload the signed
+APK in the fleet admin web (**Upload release**, `ca.newdays.fleet.remote`, mode `silent_immediate`).
+
+**Dry run (publishes nothing):** `gh workflow run newdays-android.yml --ref <branch> -f release_dry_run=true` runs the same
+release mode from any branch. `-f dry_run_cert_sha256=<64 hex>` bakes another public fingerprint (for example the
+certificate of a throw-away keystore, to test `sign-remote.ps1`); it is refused without `release_dry_run` and never read for
+a tag. Without it the dry run uses the variable, so it **fails while the variable is empty**. A dry run uploads the three
+assets as the artifact `newdays-remote-release-assets-<versionName>` (7 days) and exercises the upload with a **draft**
+release that is never public, creates no tag and is deleted at the end of the job.
+
+Optional hardening (owner): create the environment `release` (Settings > Environments) and add required reviewers;
+the build and `publish` jobs use it, and tag runs and dry runs would then wait for approval.
+
+### AGPL source offer (spec section 3.5)
+
+Every APK we ship comes from a tag; its release page links that tag's source and states the assets' hashes.
+`newdays/SOURCE-OFFER.md` has the exact wording and URLs for the staff instructions and the fleet admin release note.
 
 ## Pinned toolchain
 

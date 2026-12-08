@@ -1,13 +1,28 @@
 # NEWDAYS: our Android build of RustDesk (spec PHASE5 s5). Upstream workflows live in .github/workflows-upstream/
 # and never run here.
 #
-# Triggers: pull_request (unit job only: no variables, no secrets, no APK), workflow_dispatch and tags v* (full build).
+# Triggers: pull_request (unit job only: no variables, no secrets, no APK), workflow_dispatch (dev build, or with
+# release_dry_run the RELEASE build without publishing) and tags v* (the release: wave 5.6, spec s5).
 #
-# Required repository (or `dev-build` environment) SECRETS. Secrets only, no variables: a variable is printed in
-# the step header before any mask can apply, and this repo's logs are public (spec Q9 amended 2026-12-05):
+# Two modes of the android-arm64 job, decided by the `plan` job:
+#   dev      workflow_dispatch: dev + pos APKs signed with the dev key, the harness, encrypted artifact (7 days).
+#   release  tag v*  (publishes) or workflow_dispatch with release_dry_run (publishes nothing, see below):
+#            ONE unsigned pos APK with the release certificate pin baked in, encrypted like the dev builds, plus
+#            SHA256SUMS and OWN_CERT_SHA256.txt. The real key never reaches GitHub; the owner signs offline with
+#            tools/sign-remote.ps1 (private repo). No dev key is touched in this mode.
+# The release mode FAILS (job `plan`, before any build minute) when the repository VARIABLE NEWDAYS_RELEASE_CERT_SHA256
+# is empty or not 64 hex characters, or when the tag is not v<versionName>. The dry run may bake another pin through
+# the input dry_run_cert_sha256 (a public certificate fingerprint) so the success path can be proven with a dev or
+# throwaway key; that input is refused unless release_dry_run is set and is never read for a tag.
+# Dry run: the `publish` job creates a DRAFT release (never public, no tag), lists its assets and deletes it again.
+#
+# Required repository (or `dev-build` / `release` environment) SECRETS. Secrets only for the server values: a
+# variable is printed in the step header before any mask can apply, and this repo's logs are public (spec Q9 amended
+# 2026-12-05):
 #   NEWDAYS_RENDEZVOUS_HOST, NEWDAYS_RELAY_HOST, NEWDAYS_RS_PUB_KEY   (read by the apply-config step only)
-#   DEV_KEYSTORE_B64, DEV_KEYSTORE_PASSWORD, DEV_KEY_ALIAS, DEV_KEY_PASSWORD
+#   DEV_KEYSTORE_B64, DEV_KEYSTORE_PASSWORD, DEV_KEY_ALIAS, DEV_KEY_PASSWORD   (dev mode only)
 #   ARTIFACT_PASSPHRASE   (the downloadable APK is encrypted with it; see newdays/README.md)
+# Repository VARIABLE (a public certificate fingerprint, not a secret): NEWDAYS_RELEASE_CERT_SHA256 (wave 5.8).
 #
 # Action pins: full commit SHA + version comment. checkout, cache (and cache/restore, cache/save), upload-artifact,
 # download-artifact, rust-cache and setup-ndk declare runs.using: node24 (checked 2026-12-05);
@@ -17,6 +32,15 @@ name: newdays-android
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_dry_run:
+        description: "Build the RELEASE variant (unsigned pos APK + release assets) and publish nothing"
+        type: boolean
+        default: false
+      dry_run_cert_sha256:
+        description: "Dry run only: certificate SHA-256 (64 hex) baked instead of the variable NEWDAYS_RELEASE_CERT_SHA256 (empty = use the variable)"
+        type: string
+        default: ""
   push:
     tags: ["v*"]
 
@@ -579,17 +603,90 @@ jobs:
             ./flutter/ios/Runner/bridge_generated.h
 
   # ---------------------------------------------------------------------------------------------------------------
-  android-arm64:
-    name: arm64 APKs (dev and pos flavors)
+  # Decides dev or release mode and guards the release pin. Cheap, so a missing pin fails in about a minute.
+  plan:
+    name: plan (dev or release mode, release pin guard)
     if: github.event_name != 'pull_request'
-    needs: [unit, bridge]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      pin: ${{ steps.plan.outputs.pin }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - name: Checkout (newdays/config only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: newdays/config
+          persist-credentials: false
+
+      # Inputs, the variable and the ref arrive through env, never spliced into the script. Only the public certificate
+      # fingerprint is ever printed.
+      - name: Decide mode and check the release pin
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN: ${{ inputs.release_dry_run }}
+          OVERRIDE: ${{ inputs.dry_run_cert_sha256 }}
+          VAR_PIN: ${{ vars.NEWDAYS_RELEASE_CERT_SHA256 }}
+        run: |
+          set -o pipefail
+          fail=0
+          err() { echo "::error::$1"; fail=1; }
+          . <(grep -E '^(UPSTREAM_TAG|VERSION_REV)=' newdays/config/upstream.env)
+          mode=dev; publish=false; pin=""
+          if [ "$EVENT" = push ] && [ "$REF_TYPE" = tag ]; then
+            mode=release; publish=true
+          elif [ "$EVENT" = workflow_dispatch ] && [ "$DRY_RUN" = true ]; then
+            mode=release
+          elif [ "$EVENT" != workflow_dispatch ]; then
+            err "unexpected trigger: $EVENT on a $REF_TYPE"
+          fi
+          if [ "$mode" = dev ] && [ -n "$OVERRIDE" ]; then
+            err "dry_run_cert_sha256 is only for a release dry run (set release_dry_run); a dev build never takes a pin from an input"
+          fi
+          if [ "$mode" = release ]; then
+            pin="$VAR_PIN"
+            # The override exists for dry runs only. Never for a tag (a tag run has no inputs, so this is belt and braces).
+            if [ "$publish" = false ] && [ -n "$OVERRIDE" ]; then
+              pin="$OVERRIDE"
+              echo "::warning::DRY RUN with an overridden pin (dry_run_cert_sha256); nothing will be published"
+            fi
+            if [ -z "$pin" ]; then
+              err "NEWDAYS_RELEASE_CERT_SHA256 is empty. The release job refuses to build without the release certificate pin: set the repository variable NEWDAYS_RELEASE_CERT_SHA256 to the SHA-256 (64 hex digits) of the owner's release certificate (wave 5.8). A release APK without it would fail every signer check closed."
+            elif ! [[ "$pin" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+              err "the release pin is not 64 hex characters (length ${#pin}); expected the SHA-256 of a certificate without colons"
+            else
+              pin="$(tr 'A-F' 'a-f' <<<"$pin")"
+              echo "release pin (public certificate fingerprint): $pin"
+            fi
+            if [ "$publish" = true ]; then
+              want="v${UPSTREAM_TAG}-nd.${VERSION_REV}"
+              [ "$REF_NAME" = "$want" ] || err "the tag is '$REF_NAME' but newdays/config/upstream.env says the release is '$want' (v<versionName>)"
+            fi
+          fi
+          echo "mode=$mode  publish=$publish"
+          [ "$fail" = 0 ] || exit 1
+          { echo "mode=$mode"; echo "pin=$pin"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+
+  android-arm64:
+    name: arm64 APKs (dev and pos flavors, or the unsigned release)
+    if: github.event_name != 'pull_request'
+    needs: [unit, bridge, plan]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     # Secrets come from this environment when it exists (environment secrets override repository secrets).
     # Referencing a not-yet-existing environment makes GitHub create it (no protection rules); see newdays/README.md.
-    environment: dev-build
+    environment: ${{ needs.plan.outputs.mode == 'release' && 'release' || 'dev-build' }}
     permissions:
       contents: read
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -724,15 +821,24 @@ jobs:
           NEWDAYS_RENDEZVOUS_HOST: ${{ secrets.NEWDAYS_RENDEZVOUS_HOST }}
           NEWDAYS_RELAY_HOST: ${{ secrets.NEWDAYS_RELAY_HOST }}
           NEWDAYS_RS_PUB_KEY: ${{ secrets.NEWDAYS_RS_PUB_KEY }}
-          # Wave 5.9: both APKs are dev-signed, so both carry the dev certificate as their pin (BuildConfig.OWN_CERT_SHA256).
-          NEWDAYS_OWN_CERT_SHA256: ${{ env.DEV_CERT_SHA256 }}
+          # Wave 5.9: in dev mode both APKs are dev-signed, so both carry the dev certificate as their pin
+          # (BuildConfig.OWN_CERT_SHA256). Wave 5.6: in release mode the pin is the release certificate (validated by `plan`).
+          NEWDAYS_OWN_CERT_SHA256: ${{ needs.plan.outputs.mode == 'release' && needs.plan.outputs.pin || env.DEV_CERT_SHA256 }}
         run: |
           set +x
           for v in NEWDAYS_RENDEZVOUS_HOST NEWDAYS_RELAY_HOST NEWDAYS_RS_PUB_KEY; do
             if [ -z "${!v}" ]; then echo "::error::secret $v is not set (wave 5.0)"; exit 1; fi
             echo "::add-mask::${!v}"
           done
+          # Release mode must never run with an empty pin (apply-config.sh itself allows one for local use).
+          if [ "$MODE" = release ] && ! [[ "$NEWDAYS_OWN_CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::release mode without a valid pin"; exit 1
+          fi
           newdays/apply-config.sh
+          # A published release is v<versionName>; the plan job checked the same from upstream.env, this is the real value.
+          if [ "$MODE" = release ] && [ "$PUBLISH" = true ] && [ "$GITHUB_REF_NAME" != "v$(grep -E '^NEWDAYS_VERSION_NAME=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not v<versionName>"; exit 1
+          fi
 
       - name: Build librustdesk.so
         env:
@@ -765,6 +871,7 @@ jobs:
       # The keystore only ever lives in $RUNNER_TEMP and flutter/android/key.properties; both are deleted in the
       # always() step below. Secret values are never echoed.
       - name: Prepare dev signing
+        if: env.MODE == 'dev'
         env:
           DEV_KEYSTORE_B64: ${{ secrets.DEV_KEYSTORE_B64 }}
           DEV_KEYSTORE_PASSWORD: ${{ secrets.DEV_KEYSTORE_PASSWORD }}
@@ -791,6 +898,7 @@ jobs:
 
       # Two flavors from one librustdesk.so (spec s4.2): DEV = the stock UI, POS = the Newdays Support app.
       - name: Build dev and pos APKs (arm64)
+        if: env.MODE == 'dev'
         id: apk-build
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
@@ -816,6 +924,7 @@ jobs:
           cp newdays/harness/app/build/outputs/apk/release/app-release.apk "out/newdays-remote-HARNESS-${NEWDAYS_VERSION_NAME}.apk"
 
       - name: Verify APKs (signature, package, versionCode)
+        if: env.MODE == 'dev'
         run: |
           set -o pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
@@ -855,6 +964,7 @@ jobs:
       # service, no mediaProjection/microphone FGS type, no RECORD_AUDIO, no floating window, starts after an update;
       # dev keeps the stock declarations. Names and values come from `aapt2 dump xmltree` of the APK.
       - name: Verify merged manifests (pos zero prompts, dev stock)
+        if: env.MODE == 'dev'
         run: |
           set -o pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
@@ -906,6 +1016,7 @@ jobs:
       # Public repo: artifacts are downloadable by any signed-in user and the APK contains the server address.
       # Only the encrypted file and the hash of the ENCRYPTED file are uploaded. Never the plaintext, never its hash.
       - name: Encrypt APKs
+        if: env.MODE == 'dev'
         env:
           ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
         run: |
@@ -923,6 +1034,7 @@ jobs:
 
       # One artifact with the encrypted APKs (dev = stock UI, pos = Newdays Support app, same package; the harness), dev key.
       - name: Upload encrypted APKs
+        if: env.MODE == 'dev'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: newdays-remote-DEV-build-${{ env.NEWDAYS_VERSION_NAME }}
@@ -932,9 +1044,89 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # ---- Release mode (wave 5.6, spec s5): one UNSIGNED pos APK. No signing step ran, so there is no key.properties
+      # and no keystore on this runner; the key lives only on the owner's PC (tools/sign-remote.ps1, private repo).
+      - name: Build pos APK (unsigned release)
+        id: apk-build-release
+        if: env.MODE == 'release'
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        run: |
+          export PATH="$JAVA_HOME/bin:$PATH"
+          if [ -e flutter/android/key.properties ]; then echo "::error::key.properties exists in a release build"; exit 1; fi
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" flutter/android/gradle.properties
+          mkdir -p out
+          cd flutter
+          flutter build apk --release --flavor pos --target-platform android-arm64 --dart-define=NEWDAYS_POS=true \
+            --build-number "$NEWDAYS_VERSION_CODE" --build-name "$NEWDAYS_VERSION_NAME"
+          cp build/app/outputs/flutter-apk/app-pos-release.apk "$GITHUB_WORKSPACE/out/newdays-remote-POS-${NEWDAYS_VERSION_NAME}-arm64.apk"
+
+      # The release APK must be unsigned, be the Newdays Support app, carry the pin from `plan`, and keep the pos manifest.
+      - name: Verify release APK (unsigned, package, pin, manifest)
+        if: env.MODE == 'release'
+        env:
+          RELEASE_PIN: ${{ needs.plan.outputs.pin }}
+        run: |
+          set -o pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          APK="out/newdays-remote-POS-${NEWDAYS_VERSION_NAME}-arm64.apk"
+          fail=0
+          err() { echo "::error::$1"; fail=1; }
+          ls -l "$APK"
+          # Unsigned: no v1 signature files and apksigner finds no signer at all.
+          if unzip -Z1 "$APK" | grep -E '^META-INF/.*\.(RSA|DSA|EC|SF)$'; then err "release APK carries signature files"; fi
+          if "$BT/apksigner" verify "$APK" >/dev/null 2>&1; then err "release APK verifies as signed (it must be unsigned)"; else echo "apksigner verify: not signed (expected)"; fi
+          badging="$("$BT/aapt2" dump badging "$APK" 2>&1)" || { echo "$badging" | head -n 20; echo "::error::aapt2 failed"; exit 1; }
+          grep -E "^package: name='ca\.newdays\.fleet\.remote' versionCode='${NEWDAYS_VERSION_CODE}' versionName='${NEWDAYS_VERSION_NAME}'" <<<"$badging" || err "unexpected package, versionCode or versionName"
+          grep -E "^application-label:'Newdays Support'" <<<"$badging" || err "app label is not Newdays Support"
+          # The pin baked as BuildConfig.OWN_CERT_SHA256 is a string constant in classes*.dex.
+          # (grep -c reads all input: with pipefail a `grep -q` that exits early would make unzip fail with SIGPIPE.)
+          hits="$(unzip -p "$APK" 'classes*.dex' | grep -a -c -F "$RELEASE_PIN" || true)"
+          if [ "${hits:-0}" -gt 0 ]; then echo "baked pin found in the dex (matches the plan's pin)"; else err "the release pin is not baked into the APK"; fi
+          xt="$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK")" || { echo "::error::aapt2 xmltree failed"; exit 1; }
+          grep -qF '"android.intent.category.LAUNCHER"' <<<"$xt" || err "no LAUNCHER entry (pos)"
+          grep -qF 'com.carriez.flutter_hbb.InputService' <<<"$xt" && err "InputService declared (P3)"
+          grep -qF '"android.permission.RECORD_AUDIO"' <<<"$xt" && err "RECORD_AUDIO declared (P11)"
+          exit "$fail"
+
+      # Release assets: the encrypted APK (same rule as the dev builds: the APK holds the server address and the repo is
+      # public), OWN_CERT_SHA256.txt (the baked pin) and SHA256SUMS over both (the sign script verifies both hashes). No
+      # plaintext APK and no plaintext hash leave the runner.
+      - name: Encrypt release assets
+        if: env.MODE == 'release'
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+          RELEASE_PIN: ${{ needs.plan.outputs.pin }}
+        run: |
+          set +x
+          set -o pipefail
+          if [ -z "$ARTIFACT_PASSPHRASE" ]; then echo "::error::secret ARTIFACT_PASSPHRASE is not set"; exit 1; fi
+          if [ "${#ARTIFACT_PASSPHRASE}" -lt 32 ]; then echo "::error::secret ARTIFACT_PASSPHRASE is shorter than 32 characters"; exit 1; fi
+          [[ "$RELEASE_PIN" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::release pin is not 64 lowercase hex"; exit 1; }
+          F="newdays-remote-POS-${NEWDAYS_VERSION_NAME}-arm64.apk"
+          mkdir -p release
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "out/$F" -out "release/$F.enc" -pass env:ARTIFACT_PASSPHRASE
+          printf '%s\n' "$RELEASE_PIN" > release/OWN_CERT_SHA256.txt
+          (cd release && sha256sum "$F.enc" OWN_CERT_SHA256.txt > SHA256SUMS && cat SHA256SUMS)
+          n="$(find release -maxdepth 1 -type f | wc -l)"
+          [ "$n" = 3 ] || { echo "::error::expected 3 release assets, found $n"; exit 1; }
+
+      - name: Upload release assets (for the publish job)
+        if: env.MODE == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: newdays-remote-release-assets-${{ env.NEWDAYS_VERSION_NAME }}
+          path: |
+            release/*.apk.enc
+            release/SHA256SUMS
+            release/OWN_CERT_SHA256.txt
+          # A dry run keeps them 7 days so they can be downloaded to test tools/sign-remote.ps1; a tag run only hands them on.
+          retention-days: ${{ env.PUBLISH == 'true' && 1 || 7 }}
+          if-no-files-found: error
+
       # Exact key (no run id): saved only when the restore was not an exact hit and the build step actually ran.
       - name: Save Gradle cache
-        if: ${{ !cancelled() && steps.apk-build.outcome != 'skipped' && steps.gradle-restore.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
+        if: ${{ !cancelled() && (steps.apk-build.outcome != 'skipped' || steps.apk-build-release.outcome != 'skipped') && steps.gradle-restore.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -952,3 +1144,99 @@ jobs:
       - name: Disk usage
         if: always()
         run: df -h /
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Wave 5.6 (spec s5, s3.5): the GitHub Release of a tag. Only the three assets of the release build, no signed APK.
+  # Tag run: creates the public release (the tag exists; --verify-tag). Dry run (workflow_dispatch): creates a DRAFT
+  # (never public, no tag), checks its assets and deletes it again, so the upload path is exercised without a release.
+  publish:
+    name: publish release assets (tag) or draft dry run
+    if: github.event_name != 'pull_request' && needs.plan.outputs.mode == 'release'
+    needs: [plan, android-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+      RELEASE_PIN: ${{ needs.plan.outputs.pin }}
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: newdays-remote-release-assets-*
+          merge-multiple: true
+          path: assets
+
+      # Exactly the three expected files, hashes match SHA256SUMS, and the pin file is the pin the plan decided.
+      - name: Check the assets
+        run: |
+          set -o pipefail
+          cd assets
+          ls -l
+          [ "$(find . -maxdepth 1 -type f | wc -l)" = 3 ] || { echo "::error::expected exactly 3 assets"; exit 1; }
+          [ -f SHA256SUMS ] && [ -f OWN_CERT_SHA256.txt ] && [ "$(ls ./*.apk.enc | wc -l)" = 1 ] || { echo "::error::asset names are not APK.enc, SHA256SUMS, OWN_CERT_SHA256.txt"; exit 1; }
+          sha256sum -c SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" = 2 ] || { echo "::error::SHA256SUMS must list exactly the APK and OWN_CERT_SHA256.txt"; exit 1; }
+          [ "$(cat OWN_CERT_SHA256.txt)" = "$RELEASE_PIN" ] || { echo "::error::OWN_CERT_SHA256.txt differs from the pin of the plan"; exit 1; }
+          [[ "$RELEASE_PIN" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::pin is not 64 lowercase hex"; exit 1; }
+
+      - name: Create the release (tag) or a draft (dry run)
+        id: release
+        env:
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          enc="$(basename "$(ls assets/*.apk.enc)")"
+          ver="${enc#newdays-remote-POS-}"; ver="${ver%-arm64.apk.enc}"
+          upstream="${ver%-nd.*}"
+          if [ "$PUBLISH" = true ]; then tag="$REF_NAME"; ref="$REF_NAME"; else tag="dry-run-$RUN_ID"; ref="$SHA"; fi
+          {
+            echo "Newdays Support (Android remote support app), version $ver."
+            echo
+            echo "Based on RustDesk $upstream (https://github.com/rustdesk/rustdesk, AGPL-3.0) with Newdays changes."
+            echo
+            echo "Corresponding source (AGPL-3.0 section 6(d)): https://github.com/$REPO/tree/$ref"
+            echo "Source archive of this release: https://github.com/$REPO/archive/$ref.tar.gz"
+            echo "List of modifications (section 5(a)): https://github.com/$REPO/blob/$ref/newdays/MODIFICATIONS.md"
+            echo
+            echo "This release holds an UNSIGNED APK, encrypted for the owner's offline signing step. It cannot be installed"
+            echo "as it is. The signed app reaches devices only through the Newdays fleet."
+            echo
+            echo "SHA-256 of the assets (SHA256SUMS):"
+            echo
+            sed 's/^/    /' assets/SHA256SUMS
+          } > notes.md
+          title="Newdays Support $ver"
+          if [ "$PUBLISH" = true ]; then
+            gh release create "$tag" --repo "$REPO" --verify-tag --title "$title" --notes-file notes.md assets/*
+            echo "created release $tag"
+            exit 0
+          fi
+          # Dry run: a draft is never public and does not create the tag.
+          gh release create "$tag" --repo "$REPO" --draft --target "$SHA" --title "DRY RUN $title" --notes-file notes.md assets/*
+          id="$(gh api "repos/$REPO/releases" --paginate --jq ".[] | select(.draft == true and .tag_name == \"$tag\") | .id" | head -n 1)"
+          [ -n "$id" ] || { echo "::error::draft release not found"; exit 1; }
+          echo "draft release id: $id"
+          echo "draft_id=$id" >> "$GITHUB_OUTPUT"
+          names="$(gh api "repos/$REPO/releases/$id" --jq '.assets[].name' | sort)"
+          echo "draft assets:"; echo "$names"
+          [ "$(wc -l <<<"$names")" = 3 ] || { echo "::error::the draft does not hold 3 assets"; exit 1; }
+          grep -qx 'OWN_CERT_SHA256.txt' <<<"$names" && grep -qx 'SHA256SUMS' <<<"$names" && grep -qE '\.apk\.enc$' <<<"$names" \
+            || { echo "::error::unexpected asset names"; exit 1; }
+          if gh api "repos/$REPO/git/ref/tags/$tag" >/dev/null 2>&1; then echo "::error::a draft created a tag"; exit 1; fi
+          echo "no tag was created by the draft (expected)"
+
+      - name: Delete the dry-run draft
+        if: ${{ always() && env.PUBLISH != 'true' && steps.release.outputs.draft_id != '' }}
+        env:
+          REPO: ${{ github.repository }}
+          DRAFT_ID: ${{ steps.release.outputs.draft_id }}
+        run: |
+          gh api -X DELETE "repos/$REPO/releases/$DRAFT_ID"
+          echo "deleted draft release $DRAFT_ID"
