@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NEWDAYS: pos flavor manifest overlay, merged over src/main/AndroidManifest.xml (spec PHASE5 s4.2, s7.1, s14.2).
+     Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
+     MainActivity keeps its LAUNCHER entry (the "Newdays Support" launcher icon). CI checks the merged result in the
+     built APK: LAUNCHER present, no accessibility service, MainService type specialUse only. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- P11: no microphone. P2: no MediaProjection foreground service. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
+
+    <application>
+        <!-- P3: no accessibility service. Input comes through INJECT_EVENTS (wave 5.5). The InputService class stays
+             compiled (MainService/MainActivity reference it; InputService.ctx stays null), the system never binds it. -->
+        <service
+            android:name="com.carriez.flutter_hbb.InputService"
+            tools:node="remove" />
+
+        <!-- P10: no floating window / bubble. The in-session chat is ca.newdays.remote.chat.ChatOverlay. -->
+        <service
+            android:name="com.carriez.flutter_hbb.FloatingWindowService"
+            tools:node="remove" />
+
+        <!-- P2: the MediaProjection consent activity is not part of pos (every path to it is also blocked in code). -->
+        <activity
+            android:name="com.carriez.flutter_hbb.PermissionRequestTransparentActivity"
+            tools:node="remove" />
+
+        <!-- s7.1: foreground service type specialUse only (no mediaProjection, no microphone). -->
+        <service
+            android:name="com.carriez.flutter_hbb.MainService"
+            android:foregroundServiceType="specialUse"
+            tools:replace="android:foregroundServiceType" />
+
+        <!-- s14.2: start after an update of this app too (boot is in the main manifest). -->
+        <receiver android:name="com.carriez.flutter_hbb.BootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

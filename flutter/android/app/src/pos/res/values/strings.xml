@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NEWDAYS: pos texts (spec PHASE5 s14). app_name itself comes from newdays/config/branding.env via apply-config.sh. -->
+<resources>
+    <string name="foreground_service_special_use_subtype">Keeps Newdays Support reachable for authorized remote support sessions. Never captures the screen or audio on its own.</string>
+</resources>

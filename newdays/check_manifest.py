@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+# NEWDAYS: checks a merged (text) AndroidManifest.xml of the dev or pos flavor (spec PHASE5 s10 row 5.2: pos has the
+# LAUNCHER entry, no accessibility service, no mediaProjection FGS type; s7.1, s14.2). Used by the unit job on every
+# PR (Gradle's processXxxDebugManifest output); the android job checks the built APKs again with aapt2.
+# Usage: check_manifest.py pos|dev path/to/AndroidManifest.xml. Exit 1 with ::error:: lines on any failure.
+# Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
+import sys
+import xml.etree.ElementTree as ET
+
+A = "{http://schemas.android.com/apk/res/android}"
+PKG = "com.carriez.flutter_hbb"
+
+
+def name(el):
+    n = el.get(A + "name", "")
+    return PKG + n if n.startswith(".") else n
+
+
+def main():
+    flavor, path = sys.argv[1], sys.argv[2]
+    root = ET.parse(path).getroot()
+    app = root.find("application")
+    errors = []
+
+    def err(msg):
+        errors.append("%s: %s" % (flavor, msg))
+
+    perms = {name(p) for p in root.iter("uses-permission")}
+    comps = {}
+    for tag in ("activity", "activity-alias", "service", "receiver"):
+        for el in app.iter(tag):
+            comps[name(el)] = el
+    actions = {name(a) for a in app.iter("action")}
+    launcher = any(name(c) == "android.intent.category.LAUNCHER" for c in app.iter("category"))
+    accessibility = [n for n, el in comps.items()
+                     if el.get(A + "permission") == "android.permission.BIND_ACCESSIBILITY_SERVICE"]
+    main_service = comps.get(PKG + ".MainService")
+    fgs = set((main_service.get(A + "foregroundServiceType", "") if main_service is not None else "").split("|"))
+
+    if not launcher:
+        err("no LAUNCHER entry")
+    if main_service is None:
+        err("MainService missing")
+    if flavor == "pos":
+        if accessibility:
+            err("accessibility service declared (P3): %s" % ", ".join(accessibility))
+        for c in ("InputService", "FloatingWindowService", "PermissionRequestTransparentActivity"):
+            if PKG + "." + c in comps:
+                err("%s declared (P2/P3/P10)" % c)
+        for p in ("RECORD_AUDIO", "FOREGROUND_SERVICE_MEDIA_PROJECTION", "FOREGROUND_SERVICE_MICROPHONE"):
+            if "android.permission." + p in perms:
+                err("%s declared (P2/P11)" % p)
+        for p in ("POST_NOTIFICATIONS", "SYSTEM_ALERT_WINDOW", "FOREGROUND_SERVICE_SPECIAL_USE"):
+            if "android.permission." + p not in perms:
+                err("%s must stay declared" % p)
+        if fgs != {"specialUse"}:
+            err("MainService foregroundServiceType is not specialUse only (s7.1): %s" % "|".join(sorted(fgs)))
+        for a in ("android.intent.action.BOOT_COMPLETED", "android.intent.action.MY_PACKAGE_REPLACED"):
+            if a not in actions:
+                err("no %s start (s14.2)" % a)
+    elif flavor == "dev":
+        if PKG + ".InputService" not in comps:
+            err("InputService missing (dev must stay stock)")
+        if not {"specialUse", "mediaProjection", "microphone"} <= fgs:
+            err("MainService foregroundServiceType lost stock types: %s" % "|".join(sorted(fgs)))
+        if "android.permission.RECORD_AUDIO" not in perms:
+            err("RECORD_AUDIO missing (dev must stay stock)")
+    else:
+        err("unknown flavor")
+
+    for e in errors:
+        print("::error::" + e)
+    if not errors:
+        print("%s merged manifest OK: %s" % (flavor, path))
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
