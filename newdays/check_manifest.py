@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # NEWDAYS: checks a merged (text) AndroidManifest.xml of the dev or pos flavor (spec PHASE5 s10 row 5.2: pos has the
 # LAUNCHER entry, no accessibility service, no mediaProjection FGS type; s7.1, s14.2; wave 5.5: both declare
-# CAPTURE_VIDEO_OUTPUT and INJECT_EVENTS, neither CAPTURE_SECURE_VIDEO_OUTPUT). Used by the unit job on every
+# CAPTURE_VIDEO_OUTPUT and INJECT_EVENTS, neither CAPTURE_SECURE_VIDEO_OUTPUT; wave 5.9: the SUBMIT_ISSUE signature
+# permission declared and requested, allowBackup off, the issue provider's package in <queries>). Used by the unit job on every
 # PR (Gradle's processXxxDebugManifest output); the android job checks the built APKs again with aapt2.
 # Usage: check_manifest.py pos|dev path/to/AndroidManifest.xml. Exit 1 with ::error:: lines on any failure.
 # Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
@@ -50,6 +51,20 @@ def main():
         err("CAPTURE_SECURE_VIDEO_OUTPUT declared (FLAG_SECURE windows must stay hidden, s7.1)")
     if main_service is None:
         err("MainService missing")
+    # Wave 5.9 (s4.6, s14.4; PHASE4 s6.5), both flavors: the issue hand-off permission, declared here too (signature)
+    # and requested; the pending reports file is never backed up.
+    submit = "ca.newdays.fleet.permission.SUBMIT_ISSUE"
+    if submit not in perms:
+        err("%s not requested (wave 5.9)" % submit)
+    declared = {name(p): p.get(A + "protectionLevel", "") for p in root.iter("permission")}
+    if declared.get(submit) != "signature":
+        err("%s not declared with protectionLevel signature: %r" % (submit, declared.get(submit)))
+    if app.get(A + "allowBackup") != "false":
+        err("allowBackup is not false (pending reports, s14.4)")
+    queried = {p.get(A + "name", "") for q in root.iter("queries") for p in q.iter("package")}
+    issue_pkg = "ca.newdays.fleet.updater" if flavor == "pos" else "ca.newdays.fleet.remote.harness"
+    if issue_pkg not in queried:
+        err("%s not in <queries> (issue provider check, wave 5.9)" % issue_pkg)
     if flavor == "pos":
         if accessibility:
             err("accessibility service declared (P3): %s" % ", ".join(accessibility))

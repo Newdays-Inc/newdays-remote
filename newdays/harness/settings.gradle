@@ -1,0 +1,18 @@
+// NEWDAYS: the dev test harness app (spec PHASE5 s4.6, wave 5.9; extended in 5.3). A standalone Gradle build, not part
+// of the RustDesk app's build: `flutter/android/gradlew -p newdays/harness :app:assembleDebug` (CI uses the Gradle
+// wrapper `flutter build apk --config-only` generates). Licence: AGPL-3.0, as the rest of this repository.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "newdays-harness"
+include ":app"

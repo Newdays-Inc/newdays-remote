@@ -18,7 +18,19 @@
     <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.INJECT_EVENTS" tools:ignore="ProtectedPermissions" />
 
-    <application>
+    <!-- Wave 5.9 (s4.6, PHASE4 s6.5): "Report an issue" hands the report to the updater's issue provider. The signature
+         permission is declared in both apps (install order does not matter); the updater's package must be visible to
+         resolve and check who serves the authority (ca.newdays.remote.report.IssueBridge). -->
+    <permission
+        android:name="ca.newdays.fleet.permission.SUBMIT_ISSUE"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="ca.newdays.fleet.permission.SUBMIT_ISSUE" />
+    <queries>
+        <package android:name="ca.newdays.fleet.updater" />
+    </queries>
+
+    <!-- Wave 5.9 (s14.4 step 2): the pending reports file is app-private and never backed up. -->
+    <application android:allowBackup="false">
         <!-- P3: no accessibility service. Input comes through INJECT_EVENTS (wave 5.5). The InputService class stays
              compiled (MainService/MainActivity reference it; InputService.ctx stays null), the system never binds it. -->
         <service

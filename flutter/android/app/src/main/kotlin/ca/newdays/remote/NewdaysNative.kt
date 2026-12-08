@@ -16,4 +16,10 @@ object NewdaysNative {
 
     /** Send a chat message to the session [connId] (upstream ui_cm_interface::send_chat). */
     external fun sendChat(connId: Int, text: String)
+
+    /**
+     * This device's RustDesk ID (upstream main_get_my_id, read only: never generates one), or null while the core has
+     * no config dir yet (FFI.startServer not run) or no ID. Used for the issue report (wave 5.9, spec s14.4 step 1).
+     */
+    external fun getMyId(): String?
 }

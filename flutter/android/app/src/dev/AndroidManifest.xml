@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- NEWDAYS: dev flavor manifest overlay, merged over src/main/AndroidManifest.xml (spec PHASE5 s7.1, wave 5.5).
      Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
-     dev keeps every stock declaration; it only adds the two SUNMI Remote Control permissions, so a dev build on a
-     profiled device uses the same consent-free capture and input as pos (ca.newdays.remote.CapabilityPolicy). They are
+     dev keeps every stock declaration; it adds the two SUNMI Remote Control permissions (wave 5.5) and the issue
+     hand-off declarations (wave 5.9, below). With the first two a dev build on a profiled
+     device uses the same consent-free capture and input as pos (ca.newdays.remote.CapabilityPolicy). They are
      signature|privileged: on any other device they stay denied and dev takes upstream's MediaProjection and
      accessibility paths, as stock. CAPTURE_SECURE_VIDEO_OUTPUT is deliberately not declared (provisional until open
      question 7). -->
@@ -11,5 +12,19 @@
 
     <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.INJECT_EVENTS" tools:ignore="ProtectedPermissions" />
+
+    <!-- Wave 5.9 (s4.6): dev hands reports to the test harness's fake issue provider (BuildConfig.ISSUE_AUTHORITY /
+         ISSUE_PACKAGE = ca.newdays.fleet.remote.harness), same permission and checks as pos with the updater. -->
+    <permission
+        android:name="ca.newdays.fleet.permission.SUBMIT_ISSUE"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="ca.newdays.fleet.permission.SUBMIT_ISSUE" />
+    <queries>
+        <package android:name="ca.newdays.fleet.remote.harness" />
+        <package android:name="ca.newdays.fleet.updater" />
+    </queries>
+
+    <!-- Wave 5.9 (s14.4 step 2): the pending reports file is app-private and never backed up. -->
+    <application android:allowBackup="false" />
 
 </manifest>
