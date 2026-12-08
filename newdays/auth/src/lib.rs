@@ -148,15 +148,70 @@ impl RotationGrace {
     /// `verify` (the stock challenge check of an h1, `Connection::verify_h1`) says it matches. `verify` is not called
     /// otherwise.
     pub fn accepts<F: FnOnce(&[u8]) -> bool>(&mut self, now_ms: u64, salt: &str, verify: F) -> bool {
+        self.check(now_ms, salt, verify) == GraceCheck::Accepted
+    }
+
+    /// [Self::accepts] with the reason of a refusal (for a log line; never the hash).
+    pub fn check<F: FnOnce(&[u8]) -> bool>(&mut self, now_ms: u64, salt: &str, verify: F) -> GraceCheck {
         if !self.is_active(now_ms) {
-            return false;
+            return GraceCheck::Inactive;
         }
         match &self.previous {
-            Some(p) if !salt.is_empty() && p.salt == salt => verify(&p.h1[..]),
-            _ => false,
+            Some(p) if !salt.is_empty() && p.salt == salt => {
+                if verify(&p.h1[..]) {
+                    GraceCheck::Accepted
+                } else {
+                    GraceCheck::NoMatch
+                }
+            }
+            Some(_) => GraceCheck::SaltDiffers,
+            None => GraceCheck::Inactive,
         }
     }
 }
+
+/// The outcome of one grace check ([RotationGrace::check]).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum GraceCheck {
+    /// No grace installed, or the clock is outside its window.
+    Inactive,
+    /// A grace is active but the connection's salt is not the one the previous password was hashed with (or empty):
+    /// refused without checking (fail closed). Expected only if the core's salt changed after the grace was installed.
+    SaltDiffers,
+    /// Checked: the login is not the previous password.
+    NoMatch,
+    /// The login is the previous password.
+    Accepted,
+}
+
+/// At most one log line per `interval_ms` (wall clock; a clock that steps back allows a line again). Used for the
+/// warning when the grace is skipped because the salt differs, which every login attempt would otherwise repeat.
+#[derive(Debug)]
+pub struct LogThrottle {
+    interval_ms: u64,
+    last_ms: Option<u64>,
+}
+
+impl LogThrottle {
+    pub const fn new(interval_ms: u64) -> Self {
+        Self { interval_ms, last_ms: None }
+    }
+
+    /// True when a line may be logged at `now_ms` (then the next one waits `interval_ms`).
+    pub fn allow(&mut self, now_ms: u64) -> bool {
+        let ok = match self.last_ms {
+            None => true,
+            Some(last) => now_ms < last || now_ms - last >= self.interval_ms,
+        };
+        if ok {
+            self.last_ms = Some(now_ms);
+        }
+        ok
+    }
+}
+
+/// Interval of the "grace skipped: salt differs" warning (src/newdays.rs).
+pub const SALT_WARN_INTERVAL_MS: u64 = 60_000;
 
 #[cfg(test)]
 mod tests {
@@ -216,6 +271,32 @@ mod tests {
         }));
         assert!(!called.get());
         assert!(g.accepts(T0 + 1, SALT, any));
+    }
+
+    #[test]
+    fn check_tells_why_a_login_was_not_accepted() {
+        let mut g = RotationGrace::new();
+        assert_eq!(g.check(T0, SALT, any), GraceCheck::Inactive);
+        g.set(OLD, SALT, T0, T0).unwrap();
+        assert_eq!(g.check(T0 + 1, "salt99", any), GraceCheck::SaltDiffers);
+        assert_eq!(g.check(T0 + 1, "", any), GraceCheck::SaltDiffers);
+        assert_eq!(g.check(T0 + 1, SALT, |h| h == &OTHER[..]), GraceCheck::NoMatch);
+        assert_eq!(g.check(T0 + 1, SALT, |h| h == &OLD[..]), GraceCheck::Accepted);
+        // outside the window (cap passed): inactive, not a salt problem
+        assert_eq!(g.check(T0 + GRACE_CAP_MS, "salt99", any), GraceCheck::Inactive);
+    }
+
+    #[test]
+    fn log_throttle_allows_one_line_per_interval() {
+        let mut t = LogThrottle::new(SALT_WARN_INTERVAL_MS);
+        assert!(t.allow(T0));
+        assert!(!t.allow(T0));
+        assert!(!t.allow(T0 + SALT_WARN_INTERVAL_MS - 1));
+        assert!(t.allow(T0 + SALT_WARN_INTERVAL_MS));
+        assert!(!t.allow(T0 + SALT_WARN_INTERVAL_MS + 1));
+        // a clock that stepped back does not silence the warning for good
+        assert!(t.allow(T0 - 5));
+        assert_eq!(SALT_WARN_INTERVAL_MS, 60_000);
     }
 
     #[test]

@@ -98,6 +98,37 @@ class PasswordControllerTest {
     }
 
     @Test
+    fun `core not ready although the store says applied - getPassword is not_ready (never a password the core lacks)`() {
+        firstRun()
+        assertTrue(store.state.activeApplied)
+        core.ready = false // e.g. a new process before FFI.startServer, or pos with failed locks
+        assertError(C.ERR_NOT_READY, c.getPassword())
+        assertFalse(c.status()!!.passwordReady) // getStatus agrees
+        core.ready = true
+        assertEquals(p1, c.getPassword().password())
+        assertTrue(c.status()!!.passwordReady)
+    }
+
+    @Test
+    fun `getPassword and getStatus read the store once per call, also when they sync first`() {
+        firstRun()
+        store.loads = 0
+        assertEquals(p1, c.getPassword().password())
+        assertEquals(1, store.loads)
+        store.loads = 0
+        assertTrue(c.status()!!.passwordReady)
+        assertEquals(1, store.loads)
+        core.password = "changed".padEnd(20, 'x') // the core changed underneath: sync, still one read
+        store.loads = 0
+        assertEquals(p1, c.getPassword().password())
+        assertEquals(1, store.loads)
+        assertEquals(p1, core.password)
+        store.loads = 0
+        c.onCoreReady()
+        assertEquals(1, store.loads)
+    }
+
+    @Test
     fun `in sync - getPassword does not set the core again`() {
         firstRun()
         val sets = core.sets

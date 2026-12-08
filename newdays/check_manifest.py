@@ -3,7 +3,7 @@
 # LAUNCHER entry, no accessibility service, no mediaProjection FGS type; s7.1, s14.2; wave 5.5: both declare
 # CAPTURE_VIDEO_OUTPUT and INJECT_EVENTS, neither CAPTURE_SECURE_VIDEO_OUTPUT; wave 5.9: the SUBMIT_ISSUE signature
 # permission declared and requested, allowBackup off, the issue provider's package in <queries>; wave 5.3: the
-# REMOTE_CONTROL signature permission and the ControlProvider behind it). Used by the unit job on every
+# REMOTE_CONTROL signature permission and the ControlProvider behind it; wave 5.4: WRITE_SETTINGS in dev only). Used by the unit job on every
 # PR (Gradle's processXxxDebugManifest output); the android job checks the built APKs again with aapt2.
 # Usage: check_manifest.py pos|dev path/to/AndroidManifest.xml. Exit 1 with ::error:: lines on any failure.
 # Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
@@ -93,6 +93,9 @@ def main():
         for p in ("RECORD_AUDIO", "FOREGROUND_SERVICE_MEDIA_PROJECTION", "FOREGROUND_SERVICE_MICROPHONE"):
             if "android.permission." + p in perms:
                 err("%s declared (P2/P11)" % p)
+        # Wave 5.4: the show-taps probe's WRITE_SETTINGS is dev only (pos: zero prompts, nothing to grant).
+        if "android.permission.WRITE_SETTINGS" in perms:
+            err("WRITE_SETTINGS declared (dev only, s6.4 probe)")
         for p in ("POST_NOTIFICATIONS", "SYSTEM_ALERT_WINDOW", "FOREGROUND_SERVICE_SPECIAL_USE"):
             if "android.permission." + p not in perms:
                 err("%s must stay declared" % p)
@@ -108,6 +111,8 @@ def main():
             err("MainService foregroundServiceType lost stock types: %s" % "|".join(sorted(fgs)))
         if "android.permission.RECORD_AUDIO" not in perms:
             err("RECORD_AUDIO missing (dev must stay stock)")
+        if "android.permission.WRITE_SETTINGS" not in perms:
+            err("WRITE_SETTINGS missing (dev show-taps probe, s6.4)")
     else:
         err("unknown flavor")
 

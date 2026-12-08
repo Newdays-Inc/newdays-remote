@@ -188,10 +188,13 @@ class ControlDispatcherTest {
     }
 
     @Test
-    fun `overlay - app overlay when granted, accessibility only in dev, else none`() {
+    fun `overlay - the wave 5_4 choice - accessibility first in dev, else app overlay when granted, else none`() {
         assertEquals(C.OVERLAY_APP, StatusPolicy.overlay(pos = true, canDrawOverlays = true, accessibilityConnected = false))
+        assertEquals(C.OVERLAY_APP, StatusPolicy.overlay(pos = true, canDrawOverlays = true, accessibilityConnected = true))
         assertEquals(C.OVERLAY_NONE, StatusPolicy.overlay(pos = true, canDrawOverlays = false, accessibilityConnected = true))
         assertEquals(C.OVERLAY_ACCESSIBILITY, StatusPolicy.overlay(pos = false, canDrawOverlays = false, accessibilityConnected = true))
+        assertEquals(C.OVERLAY_ACCESSIBILITY, StatusPolicy.overlay(pos = false, canDrawOverlays = true, accessibilityConnected = true))
+        assertEquals(C.OVERLAY_APP, StatusPolicy.overlay(pos = false, canDrawOverlays = true, accessibilityConnected = false))
         assertEquals(C.OVERLAY_NONE, StatusPolicy.overlay(pos = false, canDrawOverlays = false, accessibilityConnected = false))
     }
 

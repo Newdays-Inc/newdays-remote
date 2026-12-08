@@ -6,8 +6,12 @@ class FakeStore(var state: ControlState = ControlState.EMPTY) : StateStore {
     var unavailable = false
     var failSaves = false
     val saved = mutableListOf<ControlState>()
+    var loads = 0
 
-    override fun load(): ControlState? = if (unavailable) null else state
+    override fun load(): ControlState? {
+        loads++
+        return if (unavailable) null else state
+    }
 
     override fun save(state: ControlState): Boolean {
         if (failSaves) return false

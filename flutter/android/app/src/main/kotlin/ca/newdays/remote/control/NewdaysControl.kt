@@ -23,6 +23,7 @@ import ca.newdays.remote.NewdaysNative
 import ca.newdays.remote.PosService
 import ca.newdays.remote.capture.NewdaysCapture
 import ca.newdays.remote.input.NewdaysInput
+import ca.newdays.remote.overlay.NewdaysOverlay
 import ca.newdays.remote.report.IssueContract
 import com.carriez.flutter_hbb.ACT_INIT_MEDIA_PROJECTION_AND_SERVICE
 import com.carriez.flutter_hbb.BuildConfig
@@ -177,10 +178,14 @@ object NewdaysControl {
                 accessibilityConnected = InputService.isOpen).wire,
         )
 
-        override fun overlay(): String = StatusPolicy.overlay(
-            pos,
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(app),
-            InputService.isOpen,
+        override fun overlay(): String = StatusPolicy.mode(
+            sessions(),
+            NewdaysOverlay.mode.wire,
+            StatusPolicy.overlay(
+                pos,
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(app),
+                InputService.isOpen,
+            ),
         )
 
         override fun versionCode(): Long = BuildConfig.VERSION_CODE.toLong()

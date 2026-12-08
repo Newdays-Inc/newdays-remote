@@ -140,4 +140,40 @@ class CapabilityPolicyTest {
         assertEquals("accessibility", InputMode.ACCESSIBILITY.wire)
         assertEquals("none", InputMode.NONE.wire)
     }
+
+    // ---- overlay (wave 5.4, spec s6.2)
+
+    @Test
+    fun overlayDevPrefersTheTrustedAccessibilityOverlay() {
+        assertEquals(OverlayMode.ACCESSIBILITY, CapabilityPolicy.overlay(pos = false, accessibilityConnected = true, canDrawOverlays = true))
+        assertEquals(OverlayMode.ACCESSIBILITY, CapabilityPolicy.overlay(pos = false, accessibilityConnected = true, canDrawOverlays = false))
+    }
+
+    @Test
+    fun overlayElseTheApplicationOverlayWhenAllowed() {
+        assertEquals(OverlayMode.APPLICATION, CapabilityPolicy.overlay(pos = false, accessibilityConnected = false, canDrawOverlays = true))
+        assertEquals(OverlayMode.APPLICATION, CapabilityPolicy.overlay(pos = true, accessibilityConnected = false, canDrawOverlays = true))
+    }
+
+    @Test
+    fun overlayPosNeverUsesAccessibility() {
+        // pos has no accessibility service (P3); even if one reported connected, pos stays on the application overlay.
+        assertEquals(OverlayMode.APPLICATION, CapabilityPolicy.overlay(pos = true, accessibilityConnected = true, canDrawOverlays = true))
+        assertEquals(OverlayMode.NONE, CapabilityPolicy.overlay(pos = true, accessibilityConnected = true, canDrawOverlays = false))
+    }
+
+    @Test
+    fun overlayNoneWithoutAnyGrant() {
+        assertEquals(OverlayMode.NONE, CapabilityPolicy.overlay(pos = false, accessibilityConnected = false, canDrawOverlays = false))
+        assertEquals(OverlayMode.NONE, CapabilityPolicy.overlay(pos = true, accessibilityConnected = false, canDrawOverlays = false))
+    }
+
+    @Test
+    fun applicationOverlayOpacityLetsTouchesThroughOnAndroid12() {
+        // s2.6: an untrusted overlay lets touches pass only at a combined opacity <= 0.8.
+        assertEquals(0.8f, CapabilityPolicy.APP_OVERLAY_ALPHA, 0f)
+        assertEquals("accessibility_overlay", OverlayMode.ACCESSIBILITY.wire)
+        assertEquals("app_overlay", OverlayMode.APPLICATION.wire)
+        assertEquals("none", OverlayMode.NONE.wire)
+    }
 }

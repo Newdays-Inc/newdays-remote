@@ -1,8 +1,10 @@
 // NEWDAYS: [SecretBox] with an AES-256-GCM key in the Android Keystore (spec PHASE5 s4.3, wave 5.3): non-exportable,
 // created on the first seal, random 12-byte IV per value, the associated data binds a value to its role. Format:
 // "v1:<base64 iv>:<base64 ciphertext+tag>". Values that can never be opened (key gone after app data was cleared, bad
-// tag, a key the Keystore refuses, a wrong-size IV, malformed) are Invalid: the store then starts empty and a new
-// password is generated (s4.3); any other failure is Unavailable (retried later). Classification: [SealedValues]. Below API 23 there is no Keystore AES: sealing fails, every value is Unavailable.
+// tag, a key the Keystore refuses for good, a wrong-size IV, malformed) are Invalid: the store then starts empty and a new
+// password is generated (s4.3); any other failure, including a transient Keystore daemon error wrapped in an
+// InvalidKeyException, is Unavailable (retried later). Classification: [SealedValues]. Below API 23 there is no
+// Keystore AES: sealing fails, every value is Unavailable.
 // Nothing here logs.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.control

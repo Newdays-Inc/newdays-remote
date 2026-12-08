@@ -116,6 +116,78 @@ class ControlStoreTest {
         assertEquals(p1, store().load()!!.active)
     }
 
+    private val hour = UnavailableStreak.MIN_GAP_MS
+    private val day = UnavailableStreak.MIN_SPAN_MS
+
+    @Test
+    fun `Unavailable for good - 5 occasions over at least 24 h, across restarts, then moved aside (new password)`() {
+        var now = 1_765_000_000_000L
+        fun s() = ControlStore(file, box, { logs += it }, { a, b -> a.renameTo(b) }, {}, { now })
+        s().save(ControlState(p1, true, null))
+        box.mode = Opened.Unavailable
+        for (i in 1..4) { // 4 occasions, a fresh store (restart) each time, 12 h apart
+            assertNull(s().load())
+            now += day / 2
+        }
+        assertTrue(file.exists())
+        assertEquals(ControlState.EMPTY, s().load()) // the 5th occasion, 48 h after the first
+        assertTrue(bad.exists())
+        assertFalse(File(file.path + ".unavailable").exists())
+    }
+
+    @Test
+    fun `a burst within an hour counts once`() {
+        val st = UnavailableStreak(File(dir.root, "streak"))
+        var now = 0L
+        repeat(20) { assertFalse(st.record("a", now)); now += 2 * 60 * 1000 } // 20 failures over 40 min: 1 occasion
+        now = day * 3
+        repeat(3) { assertFalse(st.record("a", now)); now += hour } // occasions 2..4
+        assertFalse(st.record("a", now - 1)) // 59 min 59.999 s after the 4th: the same occasion
+        assertTrue(st.record("a", now)) // the 5th occasion, 3 days after the first
+    }
+
+    @Test
+    fun `5 hourly occasions under 24 h do not escalate, 24 h do`() {
+        val st = UnavailableStreak(File(dir.root, "streak"))
+        repeat(20) { assertFalse(st.record("a", it * hour)) } // 20 occasions over 19 h
+        assertFalse(st.record("a", day - 1))
+        assertTrue(st.record("a", day + hour)) // a counted occasion 25 h after the first
+    }
+
+    @Test
+    fun `success resets the streak`() {
+        var now = 1_765_000_000_000L
+        fun s() = ControlStore(file, box, { logs += it }, { a, b -> a.renameTo(b) }, {}, { now })
+        s().save(ControlState(p1, true, null))
+        box.mode = Opened.Unavailable
+        repeat(4) { assertNull(s().load()); now += day / 2 }
+        box.mode = null
+        assertEquals(p1, s().load()!!.active)
+        assertFalse(File(file.path + ".unavailable").exists())
+        box.mode = Opened.Unavailable
+        repeat(4) { assertNull(s().load()); now += day / 2 } // a new streak: 4 occasions
+        assertTrue(file.exists())
+        assertEquals(ControlState.EMPTY, s().load()) // its 5th, 48 h after its first
+    }
+
+    @Test
+    fun `a changed store file or a clock step back restarts the streak`() {
+        val st = UnavailableStreak(File(dir.root, "streak"))
+        repeat(4) { assertFalse(st.record("a", day * it)) }
+        assertFalse(st.record("b", day * 4)) // another file content: occasion 1
+        repeat(3) { assertFalse(st.record("b", day * 4 + hour * (it + 1))) }
+        assertTrue(st.record("b", day * 5)) // 5 occasions of "b" spanning exactly 24 h
+        assertFalse(st.record("b", 10L)) // clock stepped back: occasion 1 again
+        repeat(3) { assertFalse(st.record("b", 10L + hour * (it + 1))) }
+        assertFalse(st.record("b", 10L + day - 1)) // 5 occasions but under 24 h
+        st.reset()
+        assertFalse(st.record("b", day * 9))
+        assertEquals(64, UnavailableStreak.fingerprint("x").length)
+        assertEquals(5, UnavailableStreak.MAX_RESULTS)
+        assertEquals(86_400_000L, UnavailableStreak.MIN_SPAN_MS)
+        assertEquals(3_600_000L, UnavailableStreak.MIN_GAP_MS)
+    }
+
     @Test
     fun `corrupt or foreign JSON - moved aside, empty state`() {
         for (junk in listOf("{", "[]", "{\"schemaVersion\":2,\"active\":null,\"activeApplied\":false,\"rotation\":null}",
@@ -165,6 +237,68 @@ class ControlStoreTest {
             java.security.GeneralSecurityException(),
             IllegalStateException(),
         )) assertTrue(e.javaClass.name, SealedValues.classify(e) === Opened.Unavailable)
+    }
+
+    /** Stands in for android.security.keystore.KeyPermanentlyInvalidatedException (an InvalidKeyException). */
+    private class PermanentlyInvalidated(cause: Throwable?) : java.security.InvalidKeyException("gone", cause)
+
+    /** Stands in for android.security.KeyStoreException (Keystore 2.0, API 33+; matched by simple name). */
+    private class KeyStoreException : Exception("keystore daemon")
+
+    /** Android's KeyStoreException (API 33+) of a Keystore system error: not transient by its own account. */
+    class Api33 {
+        class KeyStoreException(private val transient: Boolean, private val system: Boolean) : Exception("keystore") {
+            fun isTransientFailure(): Boolean = transient
+            fun isSystemError(): Boolean = system
+        }
+    }
+
+    private fun unrecoverable(cause: Throwable?) =
+        java.security.UnrecoverableKeyException("Failed to obtain information about key").apply { cause?.let { initCause(it) } }
+
+    @Test
+    fun `an UnrecoverableKeyException caused by a KeyStoreException (key lookup) is Unavailable, without one Invalid`() {
+        val ks = Api33.KeyStoreException(transient = false, system = true)
+        assertTrue(classify(unrecoverable(ks)) === Opened.Unavailable)
+        assertTrue(classify(unrecoverable(java.security.KeyStoreException())) === Opened.Unavailable)
+        assertTrue(classify(unrecoverable(RuntimeException(ks))) === Opened.Unavailable) // nested
+        assertTrue(classify(unrecoverable(null)) === Opened.Invalid)
+        assertTrue(classify(unrecoverable(RuntimeException("no keystore"))) === Opened.Invalid)
+    }
+
+    @Test
+    fun `a KeyStoreException cause is Unavailable even when it says it is not transient (system error)`() {
+        val ks = Api33.KeyStoreException(transient = false, system = true)
+        assertTrue(classify(java.security.InvalidKeyException("x", ks)) === Opened.Unavailable)
+        assertTrue(classify(java.security.InvalidKeyException("x", RuntimeException(ks))) === Opened.Unavailable)
+        assertTrue(classify(PermanentlyInvalidated(ks)) === Opened.Invalid)
+        assertTrue(classify(java.security.InvalidKeyException("x")) === Opened.Invalid)
+    }
+
+    private fun classify(e: Throwable) = SealedValues.classify(e, PermanentlyInvalidated::class.java.name)
+
+    @Test
+    fun `an InvalidKeyException caused by a KeyStoreException is transient - Unavailable, never a new password`() {
+        // Keystore daemon errors arrive wrapped: InvalidKeyException(cause = KeyStoreException), directly or deeper.
+        assertTrue(classify(java.security.InvalidKeyException("busy", java.security.KeyStoreException())) === Opened.Unavailable)
+        assertTrue(classify(java.security.InvalidKeyException("busy", KeyStoreException())) === Opened.Unavailable)
+        assertTrue(classify(java.security.InvalidKeyException("busy", RuntimeException(KeyStoreException()))) === Opened.Unavailable)
+        // Without a KeyStoreException cause it is the key itself: Invalid (as before).
+        assertTrue(classify(java.security.InvalidKeyException()) === Opened.Invalid)
+        assertTrue(classify(java.security.InvalidKeyException("x", IllegalStateException())) === Opened.Invalid)
+        // KeyPermanentlyInvalidatedException is Invalid even with a KeyStoreException cause.
+        assertTrue(classify(PermanentlyInvalidated(null)) === Opened.Invalid)
+        assertTrue(classify(PermanentlyInvalidated(java.security.KeyStoreException())) === Opened.Invalid)
+        // The real class name is the default.
+        assertEquals("android.security.keystore.KeyPermanentlyInvalidatedException", SealedValues.PERMANENTLY_INVALIDATED)
+    }
+
+    @Test
+    fun `a cause cycle does not hang the classification`() {
+        val a = java.security.InvalidKeyException("a")
+        val b = RuntimeException("b", a)
+        a.initCause(b)
+        assertTrue(classify(a) === Opened.Invalid)
     }
 
     @Test

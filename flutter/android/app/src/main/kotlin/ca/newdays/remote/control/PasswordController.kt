@@ -77,35 +77,38 @@ class PasswordController(
      */
     @Synchronized
     fun onCoreReady() {
-        sync()
+        if (!core.ready()) return
+        val s = loadExpired() ?: run {
+            log("control: store unavailable at service start")
+            return
+        }
+        sync(s)
     }
 
     /**
      * The idempotent apply step of [onCoreReady], also run before getStatus / getPassword answer when this process has
      * not synced yet (the core became ready after the service start) or the core no longer holds the active password
-     * (changed underneath, e.g. from the dev Share screen). One JNI hash check per call otherwise.
+     * (changed underneath, e.g. from the dev Share screen). One JNI hash check per call otherwise. Works on the state
+     * its caller loaded ([s]; one store read per call) and returns the resulting state.
      */
-    private fun syncIfNeeded() {
-        if (!core.ready()) return
-        val s = store.load() ?: return
+    private fun syncIfNeeded(s: ControlState): ControlState {
+        if (!core.ready()) return s
         val active = s.active
-        if (synced && active != null && s.activeApplied && core.matches(active)) return
-        sync()
+        if (synced && active != null && s.activeApplied && core.matches(active)) return s
+        return sync(s)
     }
 
-    private fun sync() {
-        if (!core.ready()) return
-        var state = loadExpired() ?: run {
-            log("control: store unavailable at service start")
-            return
-        }
+    /** Brings the core in line with [loaded]; returns the resulting state (activeApplied = whether the core holds it). */
+    private fun sync(loaded: ControlState): ControlState {
+        if (!core.ready()) return loaded
+        var state = loaded
         val active = state.active ?: run {
             val pw = generate()
             val fresh = state.copy(active = pw, activeApplied = false)
             // Never set a password in the core that is not stored first (it could not be handed to the updater).
             if (!store.save(fresh)) {
                 log("control: first-run password not stored; retried at the next start")
-                return
+                return loaded
             }
             log("control: first-run password generated")
             state = fresh
@@ -114,6 +117,7 @@ class PasswordController(
         val applied = core.matches(active) || core.setPassword(active)
         log("control: active password in the core: $applied")
         if (applied != state.activeApplied) {
+            // The returned state follows the core even if the flag cannot be stored now (retried at the next call).
             state = state.copy(activeApplied = applied)
             if (!store.save(state)) log("control: applied flag not stored")
         }
@@ -126,21 +130,26 @@ class PasswordController(
             core.clearGrace()
         }
         synced = applied && graceOk
+        return state
     }
 
     /** getStatus' password fields, or null when the store is unavailable now (`busy`). */
     @Synchronized
     fun status(): PasswordStatus? {
-        syncIfNeeded()
-        val s = loadExpired() ?: return null
-        return PasswordStatus(s.passwordReady, s.rotation?.id, s.rotation?.phase)
+        val s = syncIfNeeded(loadExpired() ?: return null)
+        // Ready only while the core holds it too (wave 5.4 review): a stored, applied password of a core that is not
+        // running (yet) cannot be used to log in.
+        return PasswordStatus(s.passwordReady && core.ready(), s.rotation?.id, s.rotation?.phase)
     }
 
-    /** getPassword: the ACTIVE password, `not_ready` before the first run finished (or while the store is unavailable). */
+    /**
+     * getPassword: the ACTIVE password; `not_ready` while the core is not ready (it holds no password then: never claim
+     * one it does not hold, wave 5.4), before the first run finished, or while the store is unavailable.
+     */
     @Synchronized
     fun getPassword(): Reply {
-        syncIfNeeded()
-        val s = loadExpired() ?: return Reply.error(C.ERR_NOT_READY)
+        if (!core.ready()) return Reply.error(C.ERR_NOT_READY)
+        val s = syncIfNeeded(loadExpired() ?: return Reply.error(C.ERR_NOT_READY))
         val active = s.active
         if (active == null || !s.activeApplied) return Reply.error(C.ERR_NOT_READY)
         return Reply.ok(C.KEY_PASSWORD to active)

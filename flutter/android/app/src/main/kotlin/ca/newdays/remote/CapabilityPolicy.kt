@@ -30,6 +30,18 @@ enum class InputMode(val wire: String) {
     NONE("none"),
 }
 
+/** The supporter overlay window of a session (spec s6.2, wave 5.4); [wire] is getStatus' `overlay` value (s4.5). */
+enum class OverlayMode(val wire: String) {
+    /** TYPE_ACCESSIBILITY_OVERLAY through upstream's accessibility service (dev only): trusted, full opacity. */
+    ACCESSIBILITY("accessibility_overlay"),
+
+    /** TYPE_APPLICATION_OVERLAY ("display over other apps"; SUNMI Alert Window in pos) at [CapabilityPolicy.APP_OVERLAY_ALPHA]. */
+    APPLICATION("app_overlay"),
+
+    /** No overlay window: the session works without cursor, ping and ink. */
+    NONE("none"),
+}
+
 /** Result of the mirror's first-frame check ([CapabilityPolicy.MIRROR_CHECK_MS] after it started). */
 enum class MirrorCheck {
     /** A frame with picture content arrived. */
@@ -97,6 +109,27 @@ object CapabilityPolicy {
         MirrorCheck.NON_BLACK -> false
         MirrorCheck.FAILED -> true
         MirrorCheck.BLACK, MirrorCheck.NO_FRAME -> !pos
+    }
+
+    /**
+     * Opacity of the TYPE_APPLICATION_OVERLAY window (s6.2, s2.6): Android 12+ lets a touch pass through an untrusted
+     * overlay only when the combined opacity of the app's overlays at that point is at most 0.8 (else the touch is
+     * blocked: "Untrusted touch due to occlusion"). The accessibility overlay is trusted and stays at full opacity.
+     */
+    const val APP_OVERLAY_ALPHA = 0.8f
+
+    /**
+     * The overlay window of a session (s6.2). [accessibilityConnected]: upstream's InputService is bound (dev only);
+     * [canDrawOverlays]: "display over other apps" is granted (SUNMI Alert Window in pos; appops in dev).
+     *  - dev with the accessibility service: ACCESSIBILITY (trusted, full opacity);
+     *  - otherwise, when overlays are allowed: APPLICATION (alpha [APP_OVERLAY_ALPHA]); pos always lands here, it never
+     *    has an accessibility service (P3) and never asks for the overlay permission (P6);
+     *  - otherwise NONE.
+     */
+    fun overlay(pos: Boolean, accessibilityConnected: Boolean, canDrawOverlays: Boolean): OverlayMode = when {
+        !pos && accessibilityConnected -> OverlayMode.ACCESSIBILITY
+        canDrawOverlays -> OverlayMode.APPLICATION
+        else -> OverlayMode.NONE
     }
 
     /**

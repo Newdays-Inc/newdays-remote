@@ -12,6 +12,9 @@
 
     <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.INJECT_EVENTS" tools:ignore="ProtectedPermissions" />
+    <!-- Wave 5.4 (s6.4): lets the show-taps probe learn whether this ROM allows show_touches at all (expected: no,
+         it is not a public System setting). Never requested at run time; dev only, pos stays without it. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
     <!-- Wave 5.9 (s4.6): dev hands reports to the test harness's fake issue provider (BuildConfig.ISSUE_AUTHORITY /
          ISSUE_PACKAGE = ca.newdays.fleet.remote.harness), same permission and checks as pos with the updater. -->
