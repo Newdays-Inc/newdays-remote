@@ -18,7 +18,7 @@ const String kReportIssueLabel = 'Report an issue';
 
 /// AGPL-3.0 notice (spec s3.5 text; plain text, not a link).
 const String kSourceNotice =
-    'Based on RustDesk, AGPL-3.0, source: github.com/jaselee0905/newdays-remote';
+    'Based on RustDesk, AGPL-3.0, source: github.com/Newdays-Inc/newdays-remote';
 
 class SupportScreen extends StatelessWidget {
   const SupportScreen({super.key, this.onReportIssue});

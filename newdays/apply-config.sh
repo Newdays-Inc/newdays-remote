@@ -222,7 +222,7 @@ edit(SERVER_PAGE, r'child: (?:isAndroid \|\| )?client\.isFileTransfer \|\| !clie
 # (after the spacer that ends the column), tappable to open our source. Plain English: no translate() key fits.
 # 12 px; #555555 on the white light-theme background is 7.4:1, #B0B0B0 on the dark theme's #18191E is 8:1 (both above
 # WCAG AA 4.5:1; the theme follows the system on Android). The builder's `context` picks the theme.
-SOURCE_URL = "https://github.com/jaselee0905/newdays-remote"
+SOURCE_URL = "https://github.com/Newdays-Inc/newdays-remote"
 NOTICE_IMPORT = "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS: licence notice link"
 edit(SERVER_PAGE, r"import 'package:provider/provider\.dart';(?:\r?\nimport 'package:url_launcher/[^\r\n]*// NEWDAYS[^\r\n]*)?",
      "import 'package:provider/provider.dart';\n" + NOTICE_IMPORT)

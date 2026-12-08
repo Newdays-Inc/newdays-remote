@@ -32,7 +32,7 @@ void main() {
     expect(find.byType(SvgPicture), findsOneWidget);
     expect(
       find.text(
-        'Based on RustDesk, AGPL-3.0, source: github.com/jaselee0905/newdays-remote',
+        'Based on RustDesk, AGPL-3.0, source: github.com/Newdays-Inc/newdays-remote',
       ),
       findsOneWidget,
     );

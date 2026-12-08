@@ -156,8 +156,8 @@ jobs:
           [ "$n" = 1 ] || err "Share screen spacer found $n times in $srv (expected 1)"
           grep -A1 -F 'SizedBox.fromSize(size: const Size(0, 15.0)),' "$srv" | tr -d '\r' | sed -n 2p \
             | grep -F '// NEWDAYS: licence notice' \
-            | grep -F "launchUrl(Uri.parse('https://github.com/jaselee0905/newdays-remote'))" \
-            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/jaselee0905/newdays-remote'" \
+            | grep -F "launchUrl(Uri.parse('https://github.com/Newdays-Inc/newdays-remote'))" \
+            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/Newdays-Inc/newdays-remote'" \
             | grep -F 'fontSize: 12' | grep -F 'const Color(0xFF555555)' >/dev/null \
             || err "licence notice missing on the Share screen (or not right after its spacer, or not 12 px #555555)"
 
