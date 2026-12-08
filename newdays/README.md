@@ -333,8 +333,17 @@ a tag. Without it the dry run uses the variable, so it **fails while the variabl
 assets as the artifact `newdays-remote-release-assets-<versionName>` (7 days) and exercises the upload with a **draft**
 release that is never public, creates no tag and is deleted at the end of the job.
 
-Optional hardening (owner): create the environment `release` (Settings > Environments) and add required reviewers;
-the build and `publish` jobs use it, and tag runs and dry runs would then wait for approval.
+**Owner hardening before wave 5.8 (before the real pin variable is set).** Anyone with write access can push a tag, and a tag
+run holds the server secrets and the artifact passphrase (never the signing key), so restrict who can start a release:
+
+1. Settings > Rules > Rulesets: a **tag ruleset** for `v*` whose bypass list is the owner only (restrict creations, updates
+   and deletions of matching tags).
+2. Settings > Environments > `release`: **required reviewers** (the owner), and **deployment branches and tags**: selected
+   tag pattern `v*` only. The build and `publish` jobs use this environment, so no release run starts without approval and
+   a dry run from a branch also waits for approval (or is refused once the rule is set).
+
+The `plan` job also refuses a tag whose commit is not an ancestor of `origin/main`. The release assets of a tag run are
+kept 3 days as an artifact (the `publish` job takes them; a failed publish can be re-run within that time).
 
 ### AGPL source offer (spec section 3.5)
 

@@ -3,7 +3,8 @@
 # The merge itself is a human procedure: newdays/UPSTREAM-MERGE.md.
 #
 # Schedules fire only from the repository's DEFAULT branch (main), so this does nothing until it is merged there.
-# `workflow_dispatch` runs it on demand. No secrets: the workflow token (issues: write) and the public GitHub API.
+# GitHub disables scheduled workflows after 60 days without repository activity: if the Monday issue stops coming,
+# check Actions > newdays-upstream-watch and re-enable it. `workflow_dispatch` runs it on demand. No secrets: the workflow token (issues: write) and the public GitHub API.
 #
 # Action pins: full commit SHA + version comment (actions/checkout declares runs.using: node24, checked 2026-12-08).
 name: newdays-upstream-watch
@@ -73,6 +74,14 @@ jobs:
             for n in $(jq -r '.[].number' <<<"$open"); do
               gh issue close "$n" --repo "$REPO" --comment "The pinned upstream tag is now $pinned; the latest upstream release is $latest. Closing."
             done
+            exit 0
+          fi
+
+          # A CLOSED issue for this same tag means the owner skipped it on purpose: do not open it again. (A newer tag
+          # has a different title and opens a new issue.)
+          skipped="$(gh issue list --repo "$REPO" --label upstream-update --state closed --json title --limit 100             | jq -r --arg t "Upstream RustDesk $latest is available" '[.[] | select(.title | startswith($t))] | length')"
+          if [ "$skipped" != 0 ]; then
+            echo "a closed upstream-update issue already names $latest (skipped by the owner); not reopening"
             exit 0
           fi
 

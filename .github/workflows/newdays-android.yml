@@ -620,6 +620,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: newdays/config
+          # Full history without file contents: the tag-on-main check below needs the ancestry.
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       # Inputs, the variable and the ref arrive through env, never spliced into the script. Only the public certificate
@@ -667,6 +670,10 @@ jobs:
             if [ "$publish" = true ]; then
               want="v${UPSTREAM_TAG}-nd.${VERSION_REV}"
               [ "$REF_NAME" = "$want" ] || err "the tag is '$REF_NAME' but newdays/config/upstream.env says the release is '$want' (v<versionName>)"
+              # A release is built only from a commit that is on main (a tag on a feature branch is refused).
+              if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+                err "the tagged commit $GITHUB_SHA is not on main; tag a commit of main"
+              fi
             fi
           fi
           echo "mode=$mode  publish=$publish"
@@ -823,9 +830,14 @@ jobs:
           NEWDAYS_RS_PUB_KEY: ${{ secrets.NEWDAYS_RS_PUB_KEY }}
           # Wave 5.9: in dev mode both APKs are dev-signed, so both carry the dev certificate as their pin
           # (BuildConfig.OWN_CERT_SHA256). Wave 5.6: in release mode the pin is the release certificate (validated by `plan`).
-          NEWDAYS_OWN_CERT_SHA256: ${{ needs.plan.outputs.mode == 'release' && needs.plan.outputs.pin || env.DEV_CERT_SHA256 }}
+          PLAN_PIN: ${{ needs.plan.outputs.pin }}
         run: |
           set +x
+          if [ "$MODE" = release ]; then
+            export NEWDAYS_OWN_CERT_SHA256="$PLAN_PIN"
+          else
+            export NEWDAYS_OWN_CERT_SHA256="$DEV_CERT_SHA256"
+          fi
           for v in NEWDAYS_RENDEZVOUS_HOST NEWDAYS_RELAY_HOST NEWDAYS_RS_PUB_KEY; do
             if [ -z "${!v}" ]; then echo "::error::secret $v is not set (wave 5.0)"; exit 1; fi
             echo "::add-mask::${!v}"
@@ -1120,8 +1132,8 @@ jobs:
             release/*.apk.enc
             release/SHA256SUMS
             release/OWN_CERT_SHA256.txt
-          # A dry run keeps them 7 days so they can be downloaded to test tools/sign-remote.ps1; a tag run only hands them on.
-          retention-days: ${{ env.PUBLISH == 'true' && 1 || 7 }}
+          # A dry run keeps them 7 days so they can be downloaded to test tools/sign-remote.ps1; a tag run keeps them 3 days (the publish job takes them; a failed publish can be re-run).
+          retention-days: ${{ env.PUBLISH == 'true' && 3 || 7 }}
           if-no-files-found: error
 
       # Exact key (no run id): saved only when the restore was not an exact hit and the build step actually ran.
@@ -1159,7 +1171,6 @@ jobs:
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
       RELEASE_PIN: ${{ needs.plan.outputs.pin }}
     steps:
@@ -1186,6 +1197,7 @@ jobs:
       - name: Create the release (tag) or a draft (dry run)
         id: release
         env:
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
@@ -1218,12 +1230,15 @@ jobs:
             echo "created release $tag"
             exit 0
           fi
-          # Dry run: a draft is never public and does not create the tag.
-          gh release create "$tag" --repo "$REPO" --draft --target "$SHA" --title "DRY RUN $title" --notes-file notes.md assets/*
-          id="$(gh api "repos/$REPO/releases" --paginate --jq ".[] | select(.draft == true and .tag_name == \"$tag\") | .id" | head -n 1)"
-          [ -n "$id" ] || { echo "::error::draft release not found"; exit 1; }
+          # Dry run: a draft is never public and does not create the tag. Created through the API so the id comes
+          # straight from the response (no listing, no pipe).
+          id="$(gh api -X POST "repos/$REPO/releases" -f tag_name="$tag" -f target_commitish="$SHA" -f name="DRY RUN $title" -F body=@notes.md -F draft=true --jq .id)"
+          [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::no draft id in the response"; exit 1; }
           echo "draft release id: $id"
           echo "draft_id=$id" >> "$GITHUB_OUTPUT"
+          for f in assets/*; do
+            gh api -X POST -H "Content-Type: application/octet-stream" "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$(basename "$f")" --input "$f" >/dev/null
+          done
           names="$(gh api "repos/$REPO/releases/$id" --jq '.assets[].name' | sort)"
           echo "draft assets:"; echo "$names"
           [ "$(wc -l <<<"$names")" = 3 ] || { echo "::error::the draft does not hold 3 assets"; exit 1; }
@@ -1232,11 +1247,20 @@ jobs:
           if gh api "repos/$REPO/git/ref/tags/$tag" >/dev/null 2>&1; then echo "::error::a draft created a tag"; exit 1; fi
           echo "no tag was created by the draft (expected)"
 
+      # Keyed on the draft id AND on the draft's name (dry-run-<run id>), so a draft is also found when the create step
+      # failed after the API call but before the id was written.
       - name: Delete the dry-run draft
-        if: ${{ always() && env.PUBLISH != 'true' && steps.release.outputs.draft_id != '' }}
+        if: ${{ always() && env.PUBLISH != 'true' }}
         env:
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           DRAFT_ID: ${{ steps.release.outputs.draft_id }}
         run: |
-          gh api -X DELETE "repos/$REPO/releases/$DRAFT_ID"
-          echo "deleted draft release $DRAFT_ID"
+          tag="dry-run-$RUN_ID"
+          named="$(gh api "repos/$REPO/releases" --paginate --jq ".[] | select(.draft == true and .tag_name == \"$tag\") | .id")"
+          for id in $(printf '%s %s' "$DRAFT_ID" "$named" | tr ' ' '\n' | sort -u); do
+            [[ "$id" =~ ^[0-9]+$ ]] || continue
+            gh api -X DELETE "repos/$REPO/releases/$id"
+            echo "deleted draft release $id"
+          done

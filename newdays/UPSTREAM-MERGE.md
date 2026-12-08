@@ -3,7 +3,9 @@
 Spec: PHASE5 section 3.4. Owner decision Q7: **security releases within a week, others within a month** (or skip a
 release). `.github/workflows/newdays-upstream-watch.yml` runs every Monday (06:17 UTC, from `main` only), compares
 `UPSTREAM_TAG` in `newdays/config/upstream.env` with upstream's latest non-prerelease release and opens or updates
-one issue labelled `upstream-update`. It never merges anything. When the pinned tag is current it closes that issue.
+one issue labelled `upstream-update`. It never merges anything. When the pinned tag is current it closes that issue. To skip a release, close its issue: the watch does not
+open the same tag again. GitHub disables scheduled workflows after 60 days without repository activity, so if the Monday issue
+stops coming, re-enable the workflow in the Actions tab.
 
 Why this is cheap: our code lives in new files (`newdays/`, `flutter/lib/newdays/`, `ca/newdays/remote/`,
 `src/newdays.rs`). Edits to upstream files are made at build time by `newdays/apply-config.sh` (each one a marked
