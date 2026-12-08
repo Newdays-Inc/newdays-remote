@@ -19,6 +19,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import com.carriez.flutter_hbb.SCREEN_INFO
+import com.carriez.flutter_hbb.WHEEL_DURATION
 import hbb.KeyEventConverter
 import hbb.MessageOuterClass
 
@@ -28,6 +29,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
 
     // Input thread only.
     private val mapper = PointerMapper()
+    private val held = HeldKeys()
     private var downTime = 0L
     private var refused = false
 
@@ -66,9 +68,15 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         }
     }
 
-    /** Session over: lift a finger that is still down and start the next session fresh. */
-    fun reset() {
-        handler.post { perform(mapper.reset()) }
+    /** A session ended or capture restarted: lift a finger that is still down and release every held key. */
+    fun releaseHeld() {
+        handler.post {
+            perform(mapper.reset())
+            val now = SystemClock.uptimeMillis()
+            for (code in held.releaseAll()) {
+                inject { instrumentation.sendKeySync(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0)) }
+            }
+        }
     }
 
     private fun perform(ops: List<InjectOp>) {
@@ -78,7 +86,7 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
                 is InjectOp.Touch -> touch(op.phase, op.x, op.y)
                 is InjectOp.Swipe -> swipe(op.x, op.fromY, op.toY)
                 is InjectOp.LongPress -> longPress(op.x, op.y)
-                is InjectOp.Key -> inject { instrumentation.sendKeyDownUpSync(op.keyCode) }
+                is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) inject { instrumentation.sendKeyDownUpSync(op.keyCode) }
             }
         }
     }
@@ -142,12 +150,16 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
                 } catch (e: RuntimeException) {
                     return
                 }
-                if (KeyPlan.isBlocked(converted.keyCode)) return
+                if (!KeyPlan.isAllowed(converted.keyCode)) return
+                val action = converted.action
+                if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return
+                // A key up for a key we never pressed (e.g. dropped, or pressed before this session) is not sent.
+                if (action == KeyEvent.ACTION_UP && !held.isHeld(converted.keyCode)) return
                 val now = SystemClock.uptimeMillis()
-                inject { instrumentation.sendKeySync(KeyEvent(now, now, converted.action, converted.keyCode, 0, converted.metaState)) }
-                if (plan.pressAndRelease && converted.action == KeyEvent.ACTION_DOWN) {
+                sendKey(KeyEvent(now, now, action, converted.keyCode, 0, converted.metaState))
+                if (plan.pressAndRelease && action == KeyEvent.ACTION_DOWN) {
                     val up = SystemClock.uptimeMillis()
-                    inject { instrumentation.sendKeySync(KeyEvent(now, up, KeyEvent.ACTION_UP, converted.keyCode, 0, converted.metaState)) }
+                    sendKey(KeyEvent(now, up, KeyEvent.ACTION_UP, converted.keyCode, 0, converted.metaState))
                 }
             }
             KeyPlan.Ignore -> {}
@@ -164,9 +176,20 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         }
         for (ev in events) {
             if (refused) return
-            if (KeyPlan.isBlocked(ev.keyCode)) continue
-            inject { instrumentation.sendKeySync(ev) }
+            if (!KeyPlan.isAllowed(ev.keyCode)) continue
+            sendKey(ev)
         }
+    }
+
+    /** Inject one key event and track it, so a session end releases every key still down. */
+    private fun sendKey(ev: KeyEvent) {
+        if (refused) return
+        var sent = false
+        inject {
+            instrumentation.sendKeySync(ev)
+            sent = true
+        }
+        if (sent) held.injected(ev.keyCode, ev.action == KeyEvent.ACTION_DOWN)
     }
 
     /** Run one injection; a SecurityException means INJECT_EVENTS is not granted: stop and report (fallback). */
@@ -194,6 +217,6 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     companion object {
         private const val TAG = "NewdaysInput"
         private const val SWIPE_STEPS = 5
-        private const val SWIPE_MS = 50L // upstream WHEEL_DURATION
+        private const val SWIPE_MS = WHEEL_DURATION // upstream wheel gesture length
     }
 }

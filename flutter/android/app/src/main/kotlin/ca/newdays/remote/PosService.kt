@@ -126,7 +126,8 @@ object PosService {
             }
             null -> {}
         }
-        // Ours are consumed (bad payloads included); add_connection and the rest go on to the stock handler.
+        // Chat is consumed (bad payloads included); add_connection, the session end and the rest go on to MainService's
+        // own handler (the session end: its wave 5.5 branch releases that session's injected input).
         return PosEvents.isOurs(name)
     }
 

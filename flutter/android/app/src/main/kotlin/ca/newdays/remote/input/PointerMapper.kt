@@ -1,8 +1,25 @@
 // NEWDAYS: RustDesk pointer events -> touch operations for InjectInputSink (spec PHASE5 s7.1, s2.5; wave 5.5).
-// Pure Kotlin, unit-tested on the JVM (PointerMapperTest). It reproduces what upstream's accessibility InputService
-// does with the same events (onMouseInput, onTouchInput), as real touch events instead of accessibility gestures.
+// Pure Kotlin, unit-tested on the JVM (PointerMapperTest). It follows what upstream's accessibility InputService does
+// with the same events (onMouseInput, onTouchInput), as real touch events instead of accessibility gestures, and uses
+// upstream's own constants (com.carriez.flutter_hbb, InputService.kt; compile-time constants, inlined). Where it
+// differs, the difference is listed below and in newdays/DEVIATIONS.md (wave 5.5).
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.input
+
+import android.view.KeyEvent
+import com.carriez.flutter_hbb.BACK_UP
+import com.carriez.flutter_hbb.LEFT_DOWN
+import com.carriez.flutter_hbb.LEFT_MOVE
+import com.carriez.flutter_hbb.LEFT_UP
+import com.carriez.flutter_hbb.LONG_TAP_DELAY
+import com.carriez.flutter_hbb.MOUSE_TYPE_WHEEL
+import com.carriez.flutter_hbb.MOUSE_WHEEL_STEP
+import com.carriez.flutter_hbb.RIGHT_UP
+import com.carriez.flutter_hbb.TOUCH_PAN_END
+import com.carriez.flutter_hbb.TOUCH_PAN_START
+import com.carriez.flutter_hbb.TOUCH_PAN_UPDATE
+import com.carriez.flutter_hbb.WHEEL_BUTTON_DOWN
+import com.carriez.flutter_hbb.WHEEL_BUTTON_UP
 
 /** One thing to inject. Coordinates are real screen pixels. */
 sealed class InjectOp {
@@ -25,18 +42,24 @@ sealed class InjectOp {
  * State of the injected pointer: the position and whether the finger is down. Not thread-safe: InjectInputSink
  * confines it to its input thread.
  *
- * Mouse masks (`mask = (buttons << 3) | type`, s2.5; values as upstream's InputService):
- *  - 0 / LEFT_MOVE (8): position (a move while left is held drags the finger);
- *  - LEFT_DOWN (9) / LEFT_UP (10): finger down / up. A press held still becomes the app's own long press (the real
- *    finger stays down, so no hold timer is needed as with stock gestures);
- *  - RIGHT_UP (18): long press at the pointer (stock);
- *  - BACK_UP (66): BACK key (stock);
- *  - WHEEL_BUTTON_DOWN (33) / WHEEL_BUTTON_UP (34): middle click = HOME, held for [RECENTS_HOLD_MS] = RECENTS (stock);
- *  - MOUSE_TYPE_WHEEL (3): wheel tick, the delta in y (y < 0 = down): a [WHEEL_STEP] px swipe (stock);
- *  - anything else (right down, right drag, legacy wheel masks, trackpad): ignored, as stock.
- * Touch kinds (from a touch controller): TOUCH_PAN_START (4) / _UPDATE (5) / _END (6), as stock (update carries a
- * delta that is subtracted).
- * Positions are scaled by the capture scale (upstream's SCREEN_INFO.scale) and clamped to the screen.
+ * Mouse masks (`mask = (buttons << 3) | type`, s2.5; upstream's InputService constants):
+ *  - 0 / LEFT_MOVE: position (a move while left is held drags the finger), as upstream;
+ *  - LEFT_DOWN / LEFT_UP: finger down / up. A press held still becomes the app's own long press (the real finger stays
+ *    down, so upstream's hold timer is not needed). Differs: down and up also set the position (upstream uses the
+ *    last move);
+ *  - RIGHT_UP: long press at the pointer, as upstream. Differs: ignored while the finger is down (upstream's long
+ *    press cancels the drag gesture; an injected second press would corrupt the touch stream);
+ *  - BACK_UP: BACK key, as upstream;
+ *  - WHEEL_BUTTON_DOWN / WHEEL_BUTTON_UP: middle click = HOME, held for [RECENTS_HOLD_MS] = RECENTS, as upstream
+ *    (decided at the release instead of by a timer, so RECENTS comes at the release);
+ *  - MOUSE_TYPE_WHEEL: wheel tick, the delta in y (y < 0 = down): a MOUSE_WHEEL_STEP px swipe, dropped when y = 0 or
+ *    the pointer is less than MOUSE_WHEEL_STEP from the top, as upstream. Differs: also dropped while the finger is
+ *    down (a second injected press would corrupt the touch stream);
+ *  - anything else (right down, right drag, legacy wheel masks, trackpad): ignored, as upstream.
+ * Touch kinds (from a touch controller): TOUCH_PAN_START / _UPDATE / _END, as upstream (update carries a delta that
+ * is subtracted). Differs: a second start lifts the first finger before pressing again.
+ * Positions are scaled by the capture scale (upstream's SCREEN_INFO.scale) and clamped to the screen (upstream clamps
+ * at 0 only).
  */
 class PointerMapper {
     var x = 0
@@ -71,7 +94,7 @@ class PointerMapper {
                 move(rx, ry, scale, maxX, maxY)
                 return listOf(InjectOp.LongPress(x, y))
             }
-            BACK_UP -> return listOf(InjectOp.Key(KEYCODE_BACK))
+            BACK_UP -> return listOf(InjectOp.Key(KeyEvent.KEYCODE_BACK))
             WHEEL_BUTTON_DOWN -> {
                 middleDownAt = nowMs
                 return emptyList()
@@ -79,14 +102,12 @@ class PointerMapper {
             WHEEL_BUTTON_UP -> {
                 val since = middleDownAt ?: return emptyList()
                 middleDownAt = null
-                return listOf(InjectOp.Key(if (nowMs - since >= RECENTS_HOLD_MS) KEYCODE_APP_SWITCH else KEYCODE_HOME))
+                return listOf(InjectOp.Key(if (nowMs - since >= RECENTS_HOLD_MS) KeyEvent.KEYCODE_APP_SWITCH else KeyEvent.KEYCODE_HOME))
             }
             MOUSE_TYPE_WHEEL -> {
-                // y = 0: a horizontal tick (or a delta truncated to 0), not a vertical swipe. No wheel while dragging.
-                if (ry == 0 || isDown) return emptyList()
-                val toY = y + if (ry < 0) -WHEEL_STEP else WHEEL_STEP
-                if (toY < 0 || (maxY > 0 && toY > maxY)) return emptyList()
-                return listOf(InjectOp.Swipe(x, y, toY))
+                // y = 0: a horizontal tick (or a delta truncated to 0), not a vertical swipe. Near the top: as upstream.
+                if (ry == 0 || y < MOUSE_WHEEL_STEP || isDown) return emptyList()
+                return listOf(InjectOp.Swipe(x, y, y + if (ry < 0) -MOUSE_WHEEL_STEP else MOUSE_WHEEL_STEP))
             }
             else -> return emptyList()
         }
@@ -139,30 +160,7 @@ class PointerMapper {
     }
 
     companion object {
-        // Mouse masks (upstream InputService.kt constants).
-        const val LEFT_MOVE = 8
-        const val LEFT_DOWN = 9
-        const val LEFT_UP = 10
-        const val RIGHT_UP = 18
-        const val BACK_UP = 66
-        const val WHEEL_BUTTON_DOWN = 33
-        const val WHEEL_BUTTON_UP = 34
-        const val MOUSE_TYPE_WHEEL = 3
-
-        // Touch kinds (upstream InputService.kt).
-        const val TOUCH_PAN_START = 4
-        const val TOUCH_PAN_UPDATE = 5
-        const val TOUCH_PAN_END = 6
-
-        /** Wheel-tick swipe length (upstream MOUSE_WHEEL_STEP). */
-        const val WHEEL_STEP = 90
-
         /** Middle button held this long = RECENTS instead of HOME (upstream LONG_TAP_DELAY). */
-        const val RECENTS_HOLD_MS = 200L
-
-        // android.view.KeyEvent key codes (literal for the JVM tests).
-        const val KEYCODE_HOME = 3
-        const val KEYCODE_BACK = 4
-        const val KEYCODE_APP_SWITCH = 187
+        const val RECENTS_HOLD_MS = LONG_TAP_DELAY
     }
 }

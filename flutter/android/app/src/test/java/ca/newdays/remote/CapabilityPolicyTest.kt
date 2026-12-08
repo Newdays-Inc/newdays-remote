@@ -2,6 +2,7 @@
 // Licence: AGPL-3.0.
 package ca.newdays.remote
 
+import android.hardware.display.DisplayManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -103,13 +104,11 @@ class CapabilityPolicyTest {
 
     @Test
     fun mirrorFlagsAreAutoMirrorAndPublicWithoutSecure() {
-        // DisplayManager values: PUBLIC 1, SECURE 4, AUTO_MIRROR 16 (public API constants).
-        assertEquals(1, CapabilityPolicy.VIRTUAL_DISPLAY_FLAG_PUBLIC)
-        assertEquals(4, CapabilityPolicy.VIRTUAL_DISPLAY_FLAG_SECURE)
-        assertEquals(16, CapabilityPolicy.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR)
-        assertEquals(17, CapabilityPolicy.MIRROR_FLAGS)
+        // The real DisplayManager constants (compile-time constants, inlined), and their public API values.
+        assertEquals(DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC, CapabilityPolicy.MIRROR_FLAGS)
+        assertEquals(16 or 1, CapabilityPolicy.MIRROR_FLAGS)
         // Provisional until open question 7 (s7.1, row 27): FLAG_SECURE windows must not be mirrored.
-        assertEquals(0, CapabilityPolicy.MIRROR_FLAGS and CapabilityPolicy.VIRTUAL_DISPLAY_FLAG_SECURE)
+        assertEquals(0, CapabilityPolicy.MIRROR_FLAGS and DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE)
     }
 
     @Test
@@ -122,9 +121,9 @@ class CapabilityPolicyTest {
 
     @Test
     fun wireNamesMatchTheChecklist() {
-        // Checklist rows 18/19: captureMode=mirror, inputMode=inject.
+        // Checklist rows 18/19 (captureMode=mirror, inputMode=inject) and getStatus (spec s5.3).
         assertEquals("mirror", CaptureMode.MIRROR.wire)
-        assertEquals("mediaProjection", CaptureMode.MEDIA_PROJECTION.wire)
+        assertEquals("media_projection", CaptureMode.MEDIA_PROJECTION.wire)
         assertEquals("none", CaptureMode.NONE.wire)
         assertEquals("inject", InputMode.INJECT.wire)
         assertEquals("accessibility", InputMode.ACCESSIBILITY.wire)

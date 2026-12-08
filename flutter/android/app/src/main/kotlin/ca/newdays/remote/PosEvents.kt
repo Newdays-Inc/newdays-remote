@@ -24,8 +24,12 @@ object PosEvents {
     const val EVT_REMOVE_CONNECTION = "newdays_remove_connection"
     const val EVT_ADD_CONNECTION = "add_connection"
 
-    /** The events [parse] may return for [name] (ours are consumed; add_connection is only observed). */
-    fun isOurs(name: String): Boolean = name == EVT_CHAT || name == EVT_REMOVE_CONNECTION
+    /**
+     * The events consumed by the pos hook (MainService.rustSetByName returns after it). add_connection is only
+     * observed, and so is the session end: MainService's own `newdays_remove_connection` branch (wave 5.5, both
+     * flavors) must still release the injected input of that session.
+     */
+    fun isOurs(name: String): Boolean = name == EVT_CHAT
 
     /**
      * Parse a rustSetByName call. Null for other names, bad JSON, a missing or negative id, an unauthorized

@@ -13,6 +13,7 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.Looper
@@ -62,6 +63,9 @@ class MirrorCapture(
     private var checked = false
     private var frames = 0
 
+    // The newest frame, kept open (one of the reader's 4 images) so [resume] can hand it to the core again at once.
+    private var last: Image? = null
+
     private val checkTimeout = Runnable {
         if (!checked && !released) {
             checked = true
@@ -108,14 +112,36 @@ class MirrorCapture(
         return true
     }
 
-    /** Resume delivering frames (a session came back while the mirror lingered). */
-    fun resume() {
-        if (!released) delivering = true
+    /**
+     * Pause while the mirror lingers: the display loses its surface (upstream's reuseVirtualDisplay pattern,
+     * `setSurface(null)`), so nothing is composed or copied until [resume].
+     */
+    fun pause() {
+        delivering = false
+        handler.post {
+            if (!released) {
+                try { display?.setSurface(null) } catch (e: RuntimeException) {}
+            }
+        }
     }
 
-    override fun stop() {
-        delivering = false
+    /**
+     * A session came back while the mirror lingered: deliver again and give the display its surface back. Setting the
+     * surface makes the display compose a new frame, so a static screen still sends one (the core dropped its last
+     * frame when stock stopCapture turned raw frames off; raw frames are on again before this runs).
+     */
+    fun resume() {
+        if (released) return
+        delivering = true
+        handler.post {
+            if (!released) {
+                try { display?.setSurface(reader?.surface) } catch (e: RuntimeException) {}
+                redeliverLast()
+            }
+        }
     }
+
+    override fun stop() = pause()
 
     override fun release() {
         released = true
@@ -123,8 +149,23 @@ class MirrorCapture(
         if (Looper.myLooper() == handler.looper) doRelease() else handler.post { doRelease() }
     }
 
+    /** Handler thread: the core gets the newest frame again (until the display composes a new one). */
+    private fun redeliverLast() {
+        val image = last ?: return
+        if (!delivering || released) return
+        try {
+            val buffer = image.planes[0].buffer
+            buffer.rewind()
+            onFrame(buffer)
+        } catch (e: RuntimeException) {
+            // The image went away with its reader: nothing to re-deliver.
+        }
+    }
+
     private fun doRelease() {
         handler.removeCallbacks(checkTimeout)
+        try { last?.close() } catch (e: RuntimeException) {}
+        last = null
         // As upstream: stop producing frames, then close the reader (which owns the surface).
         try { display?.release() } catch (e: RuntimeException) {}
         display = null
@@ -137,6 +178,7 @@ class MirrorCapture(
         try {
             // acquireLatestImage must be called, or the listener is not called again.
             val image = r.acquireLatestImage() ?: return
+            var keep = false
             try {
                 frames++
                 val plane = image.planes[0]
@@ -150,8 +192,14 @@ class MirrorCapture(
                     buffer.rewind()
                     onFrame(buffer)
                 }
+                if (!released) {
+                    // Keep this frame for resume; the previous one goes back to the reader.
+                    try { last?.close() } catch (e: RuntimeException) {}
+                    last = image
+                    keep = true
+                }
             } finally {
-                image.close()
+                if (!keep) image.close()
             }
         } catch (e: RuntimeException) {
             // IllegalStateException after close, and the like: drop the frame (as upstream).

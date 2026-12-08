@@ -1,18 +1,21 @@
 // NEWDAYS: JVM unit tests of the pointer mapping for injected input (spec PHASE5 s7.1, s2.5). Licence: AGPL-3.0.
 package ca.newdays.remote.input
 
+import android.view.KeyEvent
 import ca.newdays.remote.input.InjectOp.Phase
-import ca.newdays.remote.input.PointerMapper.Companion.BACK_UP
-import ca.newdays.remote.input.PointerMapper.Companion.LEFT_DOWN
-import ca.newdays.remote.input.PointerMapper.Companion.LEFT_MOVE
-import ca.newdays.remote.input.PointerMapper.Companion.LEFT_UP
-import ca.newdays.remote.input.PointerMapper.Companion.MOUSE_TYPE_WHEEL
-import ca.newdays.remote.input.PointerMapper.Companion.RIGHT_UP
-import ca.newdays.remote.input.PointerMapper.Companion.TOUCH_PAN_END
-import ca.newdays.remote.input.PointerMapper.Companion.TOUCH_PAN_START
-import ca.newdays.remote.input.PointerMapper.Companion.TOUCH_PAN_UPDATE
-import ca.newdays.remote.input.PointerMapper.Companion.WHEEL_BUTTON_DOWN
-import ca.newdays.remote.input.PointerMapper.Companion.WHEEL_BUTTON_UP
+import com.carriez.flutter_hbb.BACK_UP
+import com.carriez.flutter_hbb.LEFT_DOWN
+import com.carriez.flutter_hbb.LEFT_MOVE
+import com.carriez.flutter_hbb.LEFT_UP
+import com.carriez.flutter_hbb.LONG_TAP_DELAY
+import com.carriez.flutter_hbb.MOUSE_TYPE_WHEEL
+import com.carriez.flutter_hbb.MOUSE_WHEEL_STEP
+import com.carriez.flutter_hbb.RIGHT_UP
+import com.carriez.flutter_hbb.TOUCH_PAN_END
+import com.carriez.flutter_hbb.TOUCH_PAN_START
+import com.carriez.flutter_hbb.TOUCH_PAN_UPDATE
+import com.carriez.flutter_hbb.WHEEL_BUTTON_DOWN
+import com.carriez.flutter_hbb.WHEEL_BUTTON_UP
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,8 +32,9 @@ class PointerMapperTest {
     private fun PointerMapper.t(mask: Int, x: Int, y: Int, scale: Int = 1) = touch(mask, x, y, scale, maxX, maxY)
 
     @Test
-    fun masksMatchUpstream() {
-        // mask = (buttons << 3) | type (s2.5); values of upstream's InputService.kt.
+    fun upstreamMasksHaveTheProtocolValues() {
+        // mask = (buttons << 3) | type (s2.5). PointerMapper uses upstream's own constants (InputService.kt); this pins
+        // them to the protocol, so an upstream change is noticed.
         assertEquals((1 shl 3) or 0, LEFT_MOVE)
         assertEquals((1 shl 3) or 1, LEFT_DOWN)
         assertEquals((1 shl 3) or 2, LEFT_UP)
@@ -39,6 +43,8 @@ class PointerMapperTest {
         assertEquals((4 shl 3) or 1, WHEEL_BUTTON_DOWN)
         assertEquals((4 shl 3) or 2, WHEEL_BUTTON_UP)
         assertEquals(3, MOUSE_TYPE_WHEEL)
+        assertEquals(90, MOUSE_WHEEL_STEP)
+        assertEquals(LONG_TAP_DELAY, PointerMapper.RECENTS_HOLD_MS)
     }
 
     @Test
@@ -102,7 +108,8 @@ class PointerMapperTest {
     }
 
     @Test
-    fun rightClickIsALongPressButNotWhileDragging() {
+    fun rightClickIsALongPressButNotWhileDraggingUnlikeUpstream() {
+        // Upstream's long press cancels its drag gesture; a second injected press would corrupt the touch stream.
         val p = PointerMapper()
         assertEquals(listOf(InjectOp.LongPress(20, 30)), p.m(RIGHT_UP, 20, 30))
         p.m(LEFT_DOWN, 20, 30)
@@ -110,25 +117,25 @@ class PointerMapperTest {
     }
 
     @Test
-    fun rightDownAndRightDragAreIgnoredAsStock() {
+    fun rightDownAndRightDragAreIgnoredAsUpstream() {
         val p = PointerMapper()
         assertTrue(p.m((2 shl 3) or 1, 20, 30).isEmpty())
         assertTrue(p.m((2 shl 3) or 0, 40, 50).isEmpty())
-        assertEquals(0, p.x) // a move with the right button held does not move the stock pointer either
+        assertEquals(0, p.x) // upstream moves its pointer only on mask 0 and LEFT_MOVE
     }
 
     @Test
     fun backButtonIsTheBackKey() {
-        assertEquals(listOf(InjectOp.Key(PointerMapper.KEYCODE_BACK)), PointerMapper().m(BACK_UP, 0, 0))
+        assertEquals(listOf(InjectOp.Key(KeyEvent.KEYCODE_BACK)), PointerMapper().m(BACK_UP, 0, 0))
     }
 
     @Test
     fun middleClickIsHomeAndAHeldMiddleIsRecents() {
         val p = PointerMapper()
         assertTrue(p.m(WHEEL_BUTTON_DOWN, 0, 0, now = 1_000).isEmpty())
-        assertEquals(listOf(InjectOp.Key(PointerMapper.KEYCODE_HOME)), p.m(WHEEL_BUTTON_UP, 0, 0, now = 1_150))
+        assertEquals(listOf(InjectOp.Key(KeyEvent.KEYCODE_HOME)), p.m(WHEEL_BUTTON_UP, 0, 0, now = 1_150))
         p.m(WHEEL_BUTTON_DOWN, 0, 0, now = 2_000)
-        assertEquals(listOf(InjectOp.Key(PointerMapper.KEYCODE_APP_SWITCH)), p.m(WHEEL_BUTTON_UP, 0, 0, now = 2_000 + PointerMapper.RECENTS_HOLD_MS))
+        assertEquals(listOf(InjectOp.Key(KeyEvent.KEYCODE_APP_SWITCH)), p.m(WHEEL_BUTTON_UP, 0, 0, now = 2_000 + PointerMapper.RECENTS_HOLD_MS))
         // An up without a down does nothing.
         assertTrue(p.m(WHEEL_BUTTON_UP, 0, 0, now = 3_000).isEmpty())
     }
@@ -137,22 +144,33 @@ class PointerMapperTest {
     fun wheelTicksAreShortSwipesAtThePointer() {
         val p = PointerMapper()
         p.m(0, 500, 500)
-        // y < 0 = wheel down = the finger moves up (stock).
-        assertEquals(listOf(InjectOp.Swipe(500, 500, 500 - PointerMapper.WHEEL_STEP)), p.m(MOUSE_TYPE_WHEEL, 0, -120))
-        assertEquals(listOf(InjectOp.Swipe(500, 500, 500 + PointerMapper.WHEEL_STEP)), p.m(MOUSE_TYPE_WHEEL, 0, 120))
+        // y < 0 = wheel down = the finger moves up (as upstream).
+        assertEquals(listOf(InjectOp.Swipe(500, 500, 500 - MOUSE_WHEEL_STEP)), p.m(MOUSE_TYPE_WHEEL, 0, -120))
+        assertEquals(listOf(InjectOp.Swipe(500, 500, 500 + MOUSE_WHEEL_STEP)), p.m(MOUSE_TYPE_WHEEL, 0, 120))
         // The wheel's y is a delta, never a position.
         assertEquals(500, p.y)
     }
 
     @Test
-    fun wheelTicksThatLeaveTheScreenOrAreHorizontalAreDropped() {
+    fun wheelTicksNearTheTopOrHorizontalAreDroppedAsUpstream() {
         val p = PointerMapper()
-        p.m(0, 500, 10)
+        // Upstream drops a tick while the pointer is less than MOUSE_WHEEL_STEP from the top, in both directions.
+        p.m(0, 500, MOUSE_WHEEL_STEP - 1)
         assertTrue(p.m(MOUSE_TYPE_WHEEL, 0, -120).isEmpty())
-        p.m(0, 500, maxY - 10)
         assertTrue(p.m(MOUSE_TYPE_WHEEL, 0, 120).isEmpty())
+        p.m(0, 500, MOUSE_WHEEL_STEP)
+        assertEquals(listOf(InjectOp.Swipe(500, MOUSE_WHEEL_STEP, 0)), p.m(MOUSE_TYPE_WHEEL, 0, -120))
+        // Near the bottom it swipes, as upstream (the end point may be past the edge).
+        p.m(0, 500, maxY - 10)
+        assertEquals(listOf(InjectOp.Swipe(500, maxY - 10, maxY - 10 + MOUSE_WHEEL_STEP)), p.m(MOUSE_TYPE_WHEEL, 0, 120))
+        // y = 0: a horizontal tick.
         p.m(0, 500, 500)
         assertTrue(p.m(MOUSE_TYPE_WHEEL, 0, 0).isEmpty())
+    }
+
+    @Test
+    fun wheelTicksWhileDraggingAreDroppedUnlikeUpstream() {
+        val p = PointerMapper()
         p.m(LEFT_DOWN, 500, 500)
         assertTrue(p.m(MOUSE_TYPE_WHEEL, 0, 120).isEmpty())
     }
@@ -164,7 +182,7 @@ class PointerMapperTest {
     }
 
     @Test
-    fun touchPanIsDownMovesUpAsStock() {
+    fun touchPanIsDownMovesUpAsUpstream() {
         val p = PointerMapper()
         assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 100, 100)), p.t(TOUCH_PAN_START, 100, 100))
         // Pan update carries a delta that upstream subtracts.
@@ -175,7 +193,8 @@ class PointerMapperTest {
     }
 
     @Test
-    fun aSecondPanStartLiftsTheFirstFinger() {
+    fun aSecondPanStartLiftsTheFirstFingerUnlikeUpstream() {
+        // Upstream starts a new gesture (which replaces the old one); injected, the first finger must be lifted.
         val p = PointerMapper()
         p.t(TOUCH_PAN_START, 100, 100)
         assertEquals(
@@ -191,7 +210,7 @@ class PointerMapperTest {
         assertTrue(p.t(TOUCH_PAN_UPDATE, 10, 10).isEmpty())
         assertEquals(90, p.x)
         assertTrue(p.t(TOUCH_PAN_END, 0, 0).isEmpty())
-        assertTrue(p.t(1, 0, 0).isEmpty()) // scale gestures are ignored, as stock
+        assertTrue(p.t(1, 0, 0).isEmpty()) // scale gestures are ignored, as upstream
     }
 
     @Test

@@ -4,6 +4,9 @@
 //  - inject (INJECT_EVENTS granted, self-test passed): InjectInputSink takes the event;
 //  - otherwise the stock accessibility InputService gets it (dev; pos has no InputService, so nothing happens: `none`).
 // Upstream's screen wake-up on a click (rustPointerInput) still runs first, unchanged.
+// Ends: every session end (MainService.rustSetByName "newdays_remove_connection" branch) and every capture stop or
+// restart (NewdaysCapture.stop) -> [releaseHeld]; the end of all sessions (NewdaysCapture.onSessionsEnded) and the
+// service's end (NewdaysCapture.release) -> [allSessionsEnded]. The decisions are in InputLifecycle (pure, JUnit).
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.input
 
@@ -19,12 +22,12 @@ import com.carriez.flutter_hbb.InputService
 object NewdaysInput {
     private const val TAG = "NewdaysInput"
 
-    // Decided at the first event of a session (null = not yet), reset when the sessions end (NewdaysCapture.stop).
+    // Guarded by this object's lock.
+    private val lifecycle = InputLifecycle(BuildConfig.NEWDAYS_POS)
+
+    // The current decision, read without the lock on every event (null: decide at the next event).
     @Volatile
     private var decided: InputMode? = null
-
-    @Volatile
-    private var injectFailed = false
 
     private val sink: InjectInputSink by lazy { InjectInputSink(::onRefused) }
 
@@ -52,32 +55,43 @@ object NewdaysInput {
         return true
     }
 
-    /** Sessions over: lift any held finger; the next session decides again. */
+    /**
+     * A session ended (any of them, even with others still connected) or capture stopped or restarted: lift a held
+     * finger and release held keys. The decision stays for the sessions still connected.
+     */
     @Synchronized
-    fun reset() {
-        // Only touch the sink once it exists (inject was chosen this session, or chosen and then refused).
-        if (decided == InputMode.INJECT || injectFailed) sink.reset()
-        decided = null
-        injectFailed = false
+    fun releaseHeld() {
+        if (lifecycle.sessionEnded()) sink.releaseHeld()
     }
 
+    /** Every session has ended (or the service stops): release everything; the next session decides again. */
     @Synchronized
+    fun allSessionsEnded() {
+        if (lifecycle.allSessionsEnded()) sink.releaseHeld()
+        decided = null
+    }
+
     private fun decide(context: Context): InputMode {
         decided?.let { return it }
-        val granted = ContextCompat.checkSelfPermission(context, CapabilityPolicy.PERMISSION_INJECT) ==
-            PackageManager.PERMISSION_GRANTED
-        val m = CapabilityPolicy.input(BuildConfig.NEWDAYS_POS, granted, injectFailed, InputService.isOpen)
-        // The self-test is queued first on the input thread, ahead of this event.
-        if (m == InputMode.INJECT) sink.selfTest()
-        decided = m
-        report(m)
-        return m
+        return synchronized(this) { decided ?: decideLocked(context) }
     }
 
-    /** Input thread: the system refused an injection. The rest of the session takes the fallback. */
+    // Under this object's lock.
+    private fun decideLocked(context: Context): InputMode {
+        val granted = ContextCompat.checkSelfPermission(context, CapabilityPolicy.PERMISSION_INJECT) ==
+            PackageManager.PERMISSION_GRANTED
+        val d = lifecycle.decide(granted, InputService.isOpen)
+        // The self-test is queued first on the input thread, ahead of this event.
+        if (d.selfTest) sink.selfTest()
+        decided = d.mode
+        report(d.mode)
+        return d.mode
+    }
+
+    /** Input thread: the system refused an injection. The rest of the sessions take the fallback. */
     private fun onRefused() {
         synchronized(this) {
-            injectFailed = true
+            lifecycle.refused()
             decided = null
         }
     }
