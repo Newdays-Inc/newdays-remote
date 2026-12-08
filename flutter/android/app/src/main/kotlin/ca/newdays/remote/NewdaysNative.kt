@@ -22,4 +22,25 @@ object NewdaysNative {
      * no config dir yet (FFI.startServer not run) or no ID. Used for the issue report (wave 5.9, spec s14.4 step 1).
      */
     external fun getMyId(): String?
+
+    // Wave 5.3 (spec s4.3, s4.4; ca.newdays.remote.control). Passwords cross this boundary only as arguments; neither
+    // side logs them.
+
+    /** True once FFI.startServer set the core's config dir: only then may the permanent password be read or set. */
+    external fun coreReady(): Boolean
+
+    /** Set RustDesk's permanent password (stored as a salted hash). False: core not ready, empty, or refused. */
+    external fun setPermanentPassword(password: String): Boolean
+
+    /** Whether the core's stored permanent password is [password] (constant-time hash compare). */
+    external fun permanentPasswordMatches(password: String): Boolean
+
+    /** Accept [previous] too until [clearRotationGrace] or 24 h after [committedAtMs] (wall clock). False: refused. */
+    external fun setRotationGrace(previous: String, committedAtMs: Long): Boolean
+
+    /** The previous password is refused from now on. */
+    external fun clearRotationGrace()
+
+    /** Authorized incoming connections now (getStatus `sessions`). */
+    external fun sessionCount(): Int
 }

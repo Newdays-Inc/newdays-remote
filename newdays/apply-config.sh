@@ -360,6 +360,11 @@ for f in ("src/newdays.rs",
           "newdays/harness/app/src/main/kotlin/ca/newdays/fleet/remote/harness/FakeIssueProvider.kt",
           "newdays/harness/app/src/main/kotlin/ca/newdays/fleet/remote/harness/FakeOutbox.kt",
           "newdays/harness/app/src/main/kotlin/ca/newdays/fleet/remote/harness/HarnessActivity.kt",
+          "newdays/harness/app/src/main/kotlin/ca/newdays/fleet/remote/harness/ControlClient.kt",
+          _KR + "control/ControlContract.kt", _KR + "control/PasswordGenerator.kt", _KR + "control/ControlState.kt",
+          _KR + "control/ControlStore.kt", _KR + "control/PasswordController.kt", _KR + "control/ControlDispatcher.kt",
+          _KR + "control/KeystoreSecretBox.kt", _KR + "control/NewdaysControl.kt", _KR + "control/ControlProvider.kt",
+          "newdays/auth/Cargo.toml", "newdays/auth/src/lib.rs",
           "flutter/assets/newdays_logo.svg", "flutter/assets/LEGAL.txt"):
     if not os.path.isfile(f):
         fail("Newdays file missing: " + f)
@@ -387,6 +392,9 @@ block(GRADLE, '    namespace "com.carriez.flutter_hbb"', [
     % (HARNESS_AUTHORITY, HARNESS_PACKAGE),
     '        pos { buildConfigField "String", "ISSUE_AUTHORITY", \'"%s"\'; buildConfigField "String", "ISSUE_PACKAGE", \'"%s"\' }'
     % (UPDATER_AUTHORITY, UPDATER_PACKAGE),
+    # Wave 5.3 (s4.5): who may call the ControlProvider besides the updater. dev: also the test harness; pos: never.
+    '        dev { buildConfigField "boolean", "CONTROL_ALLOW_HARNESS", "true" }',
+    '        pos { buildConfigField "boolean", "CONTROL_ALLOW_HARNESS", "false" }',
     '    }',
     '    defaultConfig { buildConfigField "String", "OWN_CERT_SHA256", \'"%s"\' }' % OWN_CERT,
     '    // NEWDAYS: flavors end',
@@ -522,6 +530,24 @@ hook(SERVER_PAGE, NOTICE,
      "                        TextButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => "
      "const ReportScreen())), child: const Text('Report an issue')), // NEWDAYS: dev-report-entry (wave 5.9, row 26a)")
 
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 5.3: device password and the updater interface (spec PHASE5 s4.3-s4.5; code: ca.newdays.remote.control,
+# src/newdays.rs, newdays/auth). Both flavors.
+# MainService: after FFI.startServer (the report hook follows createForegroundNotification()), generate the first-run
+# password, set the active one in the core if needed, install the grace of a committed rotation; on destroy,
+# serverRunning becomes false. Chained after the wave 5.9 hooks (their anchors already carry them).
+hook(MS, '        ca.newdays.remote.report.NewdaysReports.onServiceStart(this) // NEWDAYS: report-service-start (retry pending reports now and every 15 min)',
+     '        ca.newdays.remote.control.NewdaysControl.onServiceStart(this) // NEWDAYS: control-service-start (first-run password, re-apply, rotation grace)')
+hook(MS, '        ca.newdays.remote.report.NewdaysReports.onServiceStop() // NEWDAYS: report-service-stop (stop the 15-min retry timer)',
+     '        ca.newdays.remote.control.NewdaysControl.onServiceStop() // NEWDAYS: control-service-stop (serverRunning false)')
+# connection.rs: during a committed rotation the PREVIOUS password is accepted too (s4.4), until finishRotation or 24 h
+# after the commit (newdays/auth). First statement of validate_password; only while permanent passwords are enabled
+# (pos forces use-permanent-password); the stock check of a password (validate_password_plain: the client's hash over
+# the current salt and challenge) and the stock audit value of the permanent password.
+CONN = "src/server/connection.rs"
+hook(CONN, '    fn validate_password(&mut self, allow_permanent_password: bool) -> bool {',
+     '        #[cfg(target_os = "android")] { if password::permanent_enabled() && crate::newdays::rotation_grace_accepts(&self.hash.salt, |h1| self.verify_h1(h1)) { self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword); return true; } } // NEWDAYS: rotation-grace (PHASE5 s4.4: the previous password, kept as its salted hash, until finishRotation, at most 24 h)')
+
 # Self-check: every hook, block and replaced line is present exactly once.
 for path, line in HOOKS + REPLACED:
     if _read(path).replace("\r\n", "\n").count(line + "\n") != 1:
@@ -580,8 +606,8 @@ print("server config applied (3 values set, locked: %s; local: %s; built-in: %s;
       "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
-print("wave 5.2/5.5/5.9 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, "
+print("wave 5.2/5.5/5.9/5.3 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, "
       "zero prompts, headless start, minimal notification, native chat window; both: SUNMI mirror capture and injected "
-      "input when granted, Report an issue; certificate pin %s)"
+      "input when granted, Report an issue, device password, rotation grace and ControlProvider; certificate pin %s)"
       % (len(HOOKS), len(REPLACED), len(BLOCKS), "set" if OWN_CERT else "EMPTY (hand-off fails closed)"))
 PY

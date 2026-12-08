@@ -47,19 +47,23 @@ object PosService {
      * Start MainService headless (no UI, no consent). Used when the app opens (MainActivity.onCreate) and on the start
      * broadcasts (BootReceiver). Starting a foreground service from these is allowed: the activity is in front, and
      * BOOT_COMPLETED / MY_PACKAGE_REPLACED are exempt from the background-start limits.
+     * Also the updater's `ensureRunning` (wave 5.3, ca.newdays.remote.control.NewdaysControl): false = Android refused
+     * the start (`start_not_allowed`).
      */
-    fun ensureRunning(context: Context) {
+    fun ensureRunning(context: Context): Boolean {
         ensureConfigDir(context)
         val intent = Intent(context, MainService::class.java).apply { action = ACT_INIT_MEDIA_PROJECTION_AND_SERVICE }
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
+            true
         } catch (e: RuntimeException) {
             // IllegalStateException / ForegroundServiceStartNotAllowedException: nothing to show, log only.
             Log.w(TAG, "service start refused: ${e.javaClass.simpleName}")
+            false
         }
     }
 

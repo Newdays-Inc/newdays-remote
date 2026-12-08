@@ -24,7 +24,19 @@
         <package android:name="ca.newdays.fleet.updater" />
     </queries>
 
+    <!-- Wave 5.3 (s4.5): the updater interface. The signature permission is declared here AND in the updater (install order does not matter; both apps share the signing key). -->
+    <permission
+        android:name="ca.newdays.fleet.permission.REMOTE_CONTROL"
+        android:protectionLevel="signature" />
+
     <!-- Wave 5.9 (s14.4 step 2): the pending reports file is app-private and never backed up. -->
-    <application android:allowBackup="false" />
+    <application android:allowBackup="false">
+        <!-- Wave 5.3 (s4.5): ControlProvider, used only through ContentResolver.call(). Its call() checks the caller again: the permission, the allowed package (the updater; dev also the harness), checkSignatures and the pinned certificate. -->
+        <provider
+            android:name="ca.newdays.remote.control.ControlProvider"
+            android:authorities="ca.newdays.fleet.remote.control"
+            android:exported="true"
+            android:permission="ca.newdays.fleet.permission.REMOTE_CONTROL" />
+    </application>
 
 </manifest>
