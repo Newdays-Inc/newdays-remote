@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # NEWDAYS: build-time configuration of the RustDesk tree (spec PHASE5 s3/s4.1).
 #
-# Applies branding, the baked server config, the application id and the version to the checked-out tree.
+# Applies branding, the baked (and locked) server config, the application id and the version to the checked-out tree.
 #  - Idempotent: every edit matches the upstream text OR our own already-patched text.
 #  - Fails loudly if an edit target is not found (an upstream change cannot silently skip a patch).
 #  - Server values come ONLY from the environment (CI: secrets, masked in the public logs). All three must be non-empty.
@@ -33,7 +33,7 @@ export UPSTREAM_TAG VERSION_REV APP_NAME APPLICATION_ID ICON_PATH ICON_FOREGROUN
 PYTHON=python3
 if ! python3 -c '' >/dev/null 2>&1; then PYTHON=python; fi
 "$PYTHON" - <<'PY'
-import os, re, sys
+import base64, binascii, os, re, sys
 
 def fail(msg):
     print("ERROR: " + msg, file=sys.stderr)
@@ -54,6 +54,12 @@ for name in ("NEWDAYS_RENDEZVOUS_HOST", "NEWDAYS_RELAY_HOST"):
         fail(name + " is not a plain host[:port] (values are never echoed)")
 if not re.fullmatch(r"[A-Za-z0-9+/]{20,}={0,2}", env("NEWDAYS_RS_PUB_KEY")):
     fail("NEWDAYS_RS_PUB_KEY is not a base64 key (values are never echoed)")
+try:
+    _key_len = len(base64.b64decode(env("NEWDAYS_RS_PUB_KEY"), validate=True))
+except (binascii.Error, ValueError):
+    _key_len = -1
+if _key_len != 32:
+    fail("NEWDAYS_RS_PUB_KEY must base64-decode to exactly 32 bytes (an Ed25519 public key; value not echoed)")
 
 rv, relay, key = env("NEWDAYS_RENDEZVOUS_HOST"), env("NEWDAYS_RELAY_HOST"), env("NEWDAYS_RS_PUB_KEY")
 app_name, app_id = env("APP_NAME", allow_space=True), env("APPLICATION_ID")
@@ -79,9 +85,196 @@ edit(CFG, r'pub const RENDEZVOUS_SERVERS: &\[&str\] = [^\n]*',
      'pub const RENDEZVOUS_SERVERS: &[&str] = &["%s"]; // NEWDAYS: baked server' % rv)
 edit(CFG, r'pub const RS_PUB_KEY: &str = [^\n]*',
      'pub const RS_PUB_KEY: &str = "%s"; // NEWDAYS: baked key' % key)
-# Relay: OVERWRITE_SETTINGS cannot be changed from the device. Wave 5.2 adds the forced security options here.
+# Wave 5.2 adds the forced security options here.
+#
+# Server lock (every build; this is the server-lock part of the wave 5.2 forced options). The lock comes from read
+# precedence: Config::get_option / get_options (and LocalConfig::get_option for the local map) read the OVERWRITE
+# map before any stored option, so whatever the settings dialog, an imported/scanned config, a server strategy or a
+# remote session stores is never used. is_option_can_save() also refuses to save these keys. The consts above stay
+# as the built-in defaults.
+#  - custom-rendezvous-server: a stored value would win over RENDEZVOUS_SERVERS (Config::get_rendezvous_server).
+#  - relay-server: as before.
+#  - key: a stored value would win over RS_PUB_KEY (common.rs get_key).
+#  - api-server "": belt and braces. register-device=N below already makes get_api_server() return "" (API off),
+#    but hbb_common websocket.rs still reads the raw option (ws vs wss); locked so a stored value is never used.
+#  - allow-remote-config-modification "N": also its default; locked so it cannot be switched on.
+#  - proxy-url is deliberately NOT in this list: Config::get_network_type() returns ProxySocks whenever this map has
+#    the key at all, even "", which would route every connection through a non-existent proxy. set_socks below is
+#    neutralised instead.
+# Key names: libs/base/src/config/keys.rs (OPTION_CUSTOM_RENDEZVOUS_SERVER, OPTION_API_SERVER, OPTION_KEY,
+# OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION) and hbb_common keys::OPTION_RELAY_SERVER. Values were validated above
+# (host[:port] / base64), so they cannot break out of the Rust string literals.
+def rs_map(pairs):
+    return "RwLock::new(HashMap::from([%s]))" % ", ".join(
+        '("%s".to_owned(), "%s".to_owned())' % kv for kv in pairs)
+
+LOCKED = [
+    ("custom-rendezvous-server", rv),
+    ("relay-server", relay),
+    ("key", key),
+    ("api-server", ""),
+    ("allow-remote-config-modification", "N"),
+]
 edit(CFG, r'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
-     'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = RwLock::new(HashMap::from([("relay-server".to_owned(), "%s".to_owned())])); // NEWDAYS: baked relay' % relay)
+     'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(LOCKED))
+# Built-in options (only otherwise set by a custom.txt signed with RustDesk's key, so not changeable on the device):
+#  - hide-server-settings "Y": hides the "ID/Relay Server" tile (flutter/lib/mobile/pages/settings_page.dart).
+#  - allow-deep-link-server-settings "N": rustdesk://config/... is refused (flutter/lib/common.dart
+#    urlLinkToCmdArgs); "N" is also the behaviour when unset, made explicit here.
+#  - register-device "N": API off. Config::no_register_device() makes common.rs get_api_server() return "", so
+#    heartbeat/sysinfo/strategy sync, login and deploy never run (ui_interface.rs deploy_device fails closed).
+#    The rendezvous registration (RegisterPk) still happens; the flag is only sent along in it.
+#  - hide-proxy-settings "Y": hides the "Socks5/Http(s) Proxy" tile (settings_page.dart _hideProxy), the only mobile
+#    entry to changeSocks5Proxy (why proxy-url is not locked: see LOCKED above).
+BUILTIN = [
+    ("hide-server-settings", "Y"),
+    ("allow-deep-link-server-settings", "N"),
+    ("register-device", "N"),
+    ("hide-proxy-settings", "Y"),
+]
+edit(CFG, r'pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
+     'pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(BUILTIN))
+# Hard options: disable-account "Y" makes config::is_disable_account() true (bind.isDisableAccount() in Flutter), which
+# hides every mobile login entry: the Account section (Login/Logout) and the note-at-end-of-connection switch in
+# settings_page.dart, the session toolbar "Note" item (toolbar.dart), the Address book / Accessible devices tabs
+# (peer_tab_model.dart, the only place their Login buttons live), and skips the account refresh (user_model.dart).
+# Login cannot work anyway without the API (register-device=N). HARD_SETTINGS is otherwise only filled from a
+# custom.txt signed with RustDesk's key (common.rs inserts keys, never clears), so it cannot be undone on the device.
+# conn-type "incoming" (owner decision: the device is only ever controlled) makes config::is_incoming_only() true
+# (bind.isIncomingOnly()). src/client.rs Client::_start, the entry of every outgoing session (remote, file transfer,
+# view camera, terminal, port forward), then bails "Incoming only mode" before connecting, so ID, ID@host, direct IP
+# and host:port are all refused. Its one exception, is_switch_sides_back, is always false on Android (switch sides is
+# desktop-only, like the second incoming-only check in handle_hash). home_page.dart initPages() already skips the
+# Connection tab for it. Nothing else on Android reads it: the server, the rendezvous registration and incoming
+# sessions only test conn-type "outgoing". A signed custom.txt setting conn-type "outgoing" is unsupported.
+HARD = [
+    ("disable-account", "Y"),
+    ("conn-type", "incoming"),
+]
+edit(CFG, r'pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
+     'pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(HARD))
+# Local options: enable-check-update "N" stops the start-up update check, which POSTs a device fingerprint to
+# api.rustdesk.com (common.rs check_software_update reads LocalConfig::get_option -> OVERWRITE_LOCAL_SETTINGS first).
+LOCAL_LOCKED = [
+    ("enable-check-update", "N"),
+]
+edit(CFG, r'pub static ref OVERWRITE_LOCAL_SETTINGS: RwLock<HashMap<String, String>> = [^\n]*',
+     'pub static ref OVERWRITE_LOCAL_SETTINGS: RwLock<HashMap<String, String>> = %s; // NEWDAYS: server lock' % rs_map(LOCAL_LOCKED))
+# The QR scanner in the settings app bar opens the server dialog (with its clipboard import) for a "config=" code;
+# hide it whenever the server settings are hidden. Nothing else on mobile reaches that dialog.
+edit("flutter/lib/mobile/pages/settings_page.dart",
+     r'final appBarActions = bind\.isDisableSettings\(\)[^\r\n]*\[ScanButton\(\)\];[^\r\n]*',
+     "final appBarActions = bind.isDisableSettings() || bind.mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]; // NEWDAYS: server lock")
+# The Deploy tile needs the API; hide it when register-device is N (deploy_device would only fail anyway).
+DEPLOY_IF = "if (isAndroid && !bind.isOutgoingOnly() && bind.mainGetBuildinOption(key: 'register-device') != 'N') // NEWDAYS: API off"
+edit("flutter/lib/mobile/pages/settings_page.dart",
+     r"if \(isAndroid && !bind\.isOutgoingOnly\(\)[^\r\n]*(?=\r?\n\s*SettingsTile\(\r?\n\s*title: Text\(translate\('Deploy'\)\))",
+     DEPLOY_IF)
+# id@server: LoginConfigHandler::initialize turns "ID@host?key=K" (and "ID@public") into a session through another
+# rendezvous server and key (self.other_server, the only place it is set). Reduce every peer ID to the part before
+# '@' first, whatever its source (typed, pasted, deep link, recents), so other_server is never set.
+CLIENT = "src/client.rs"
+ID_STRIP = ("        let mut id = id;\n"
+            "        // NEWDAYS: server lock. Drop any \"@server?key=...\" / \"@public\" suffix: no session through another server.\n"
+            "        id = id.split('@').next().unwrap_or_default().to_owned();\n"
+            "        if id.contains(\"@\") {")
+edit(CLIENT, r'        let mut id = id;\r?\n(?:        // NEWDAYS[^\r\n]*\r?\n        id = [^\r\n]*\r?\n)?        if id\.contains\("@"\) \{', ID_STRIP)
+# Proxy: ui_interface.rs set_socks (Flutter main_set_socks, the proxy dialog's save) builds the Socks5Server from its
+# arguments; make it always build the empty one, so on Android it stores "no proxy" (Config::set_socks(None)) whatever
+# a dialog reached some other way passes. A proxy stored before would be overwritten by any call to it; with the tile
+# hidden, nothing calls it. The other writers of Config2::socks are the IPC handler and ipc::set_socks/get_socks, which
+# only a desktop UI process talks to (ui_interface calls ipc::set_socks only off Android/iOS); Android has no such
+# client. The arguments are consumed so rustc reports no unused variables.
+UI = "src/ui_interface.rs"
+SOCKS_OFF = ("pub fn set_socks(proxy: String, username: String, password: String) {\n"
+             "    // NEWDAYS: proxy lock. Ignore the arguments: never store a proxy (an empty one means \"none\").\n"
+             "    let _ = (proxy, username, password);\n"
+             "    let socks = config::Socks5Server::default();\n")
+edit(UI, r'pub fn set_socks\(proxy: String, username: String, password: String\) \{\r?\n'
+         r'(?:    let socks = config::Socks5Server \{\r?\n        proxy,\r?\n        username,\r?\n        password,\r?\n    \};\r?\n'
+         r'|    // NEWDAYS[^\r\n]*\r?\n    let _ = [^\r\n]*\r?\n    let socks = config::Socks5Server::default\(\);\r?\n)',
+     SOCKS_OFF)
+# No Settings tab on Android (owner decision: our defaults only). HomePageState.initPages() adds SettingsPage last and
+# unconditionally; skip it on Android, keep it elsewhere. Nothing else on Android opens SettingsPage (no route, push,
+# deep link or notification does).
+HOME = "flutter/lib/mobile/pages/home_page.dart"
+NO_SETTINGS_TAB = "    if (!isAndroid) _pages.add(SettingsPage()); // NEWDAYS: no Settings tab on Android (defaults only)"
+edit(HOME, r'^    (?:if \(!isAndroid\) )?_pages\.add\(SettingsPage\(\)\);[^\r\n]*', NO_SETTINGS_TAB, flags=re.M)
+# Single screen on Android (owner decision): the Share screen only, no Connect or Chat tab and no tab bar. The
+# Connection tab is already gone (conn-type=incoming above). The Android-only block of initPages() adds ChatPage then
+# ServerPage; add ServerPage alone, leaving _chatPageTabIndex at -1 so isChatPageCurrentTab stays false (the AppBar
+# title is the app name, incoming chat messages count as unread). BottomNavigationBar asserts 2+ items, so build none
+# for a single page; _selectedIndex then stays 0 and the back button leaves the app as before. Incoming chat still
+# works: chat_model.dart showChatIconOverlay() only skips its floating chat button while the bar's tab 1 is selected,
+# and with no bar it always shows it (it opens the floating chat window). The client card's chat button selected tab 1
+# through the bar (navigationBarKey); with no Chat tab it would do nothing, so it is hidden on Android.
+NO_CHAT_TAB = "      _pages.add(ServerPage()); // NEWDAYS: Share screen only on Android (no Chat tab)"
+edit(HOME, r'      _chatPageTabIndex = _pages\.length;\r?\n      _pages\.addAll\(\[ChatPage\(type: ChatPageType\.mobileMain\), ServerPage\(\)\]\);'
+           r'|      _pages\.add\(ServerPage\(\)\); // NEWDAYS[^\r\n]*', NO_CHAT_TAB)
+NO_TAB_BAR = "          bottomNavigationBar: _pages.length < 2 ? null : BottomNavigationBar( // NEWDAYS: no tab bar for one page"
+edit(HOME, r'^          bottomNavigationBar: (?:_pages\.length < 2 \? null : )?BottomNavigationBar\([^\r\n]*', NO_TAB_BAR,
+     flags=re.M)
+SERVER_PAGE = "flutter/lib/mobile/pages/server_page.dart"
+NO_CHAT_BUTTON = "child: isAndroid || client.isFileTransfer || !client.authorized // NEWDAYS: no Chat tab to open"
+edit(SERVER_PAGE, r'child: (?:isAndroid \|\| )?client\.isFileTransfer \|\| !client\.authorized[^\r\n]*', NO_CHAT_BUTTON)
+# Licence notice: AGPL-3.0 s5(d) asks an interactive UI to show Appropriate Legal Notices. Upstream shows them in
+# Settings > About, which Android no longer has, so the Share screen gets one line at the bottom of its scroll view
+# (after the spacer that ends the column), tappable to open our source. Plain English: no translate() key fits.
+# 12 px; #555555 on the white light-theme background is 7.4:1, #B0B0B0 on the dark theme's #18191E is 8:1 (both above
+# WCAG AA 4.5:1; the theme follows the system on Android). The builder's `context` picks the theme.
+SOURCE_URL = "https://github.com/jaselee0905/newdays-remote"
+NOTICE_IMPORT = "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS: licence notice link"
+edit(SERVER_PAGE, r"import 'package:provider/provider\.dart';(?:\r?\nimport 'package:url_launcher/[^\r\n]*// NEWDAYS[^\r\n]*)?",
+     "import 'package:provider/provider.dart';\n" + NOTICE_IMPORT)
+NOTICE = ("                        InkWell(onTap: () => launchUrl(Uri.parse('%s')), child: Padding("
+          "padding: const EdgeInsets.all(8), child: Text('Based on RustDesk (AGPL-3.0). Source: %s', "
+          "textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == "
+          "Brightness.dark ? const Color(0xFFB0B0B0) : const Color(0xFF555555), "
+          "decoration: TextDecoration.underline)))), // NEWDAYS: licence notice"
+          % (SOURCE_URL, SOURCE_URL[len("https://"):]))
+edit(SERVER_PAGE, r"SizedBox\.fromSize\(size: const Size\(0, 15\.0\)\),(?:\r?\n[^\r\n]*// NEWDAYS: licence notice)?",
+     "SizedBox.fromSize(size: const Size(0, 15.0)),\n" + NOTICE)
+
+# Self-check: re-read the patched files and confirm every lock is present (never prints the values).
+with open(CFG, encoding="utf-8") as f:
+    cfg_text = f.read()
+for name, pairs in (("OVERWRITE_SETTINGS", LOCKED), ("BUILTIN_SETTINGS", BUILTIN),
+                    ("OVERWRITE_LOCAL_SETTINGS", LOCAL_LOCKED), ("HARD_SETTINGS", HARD)):
+    lines = re.findall(r'pub static ref %s: [^\n]*' % name, cfg_text)
+    if len(lines) != 1 or "// NEWDAYS" not in lines[0]:
+        fail(CFG + ": " + name + " must be declared once, with our initializer")
+    line = re.search(r'pub static ref %s: RwLock<HashMap<String, String>> = [^\n]*' % name, cfg_text)
+    if not line:
+        fail(CFG + ": " + name + " initializer missing after edit")
+    for k, v in pairs:
+        if ('("%s".to_owned(), "%s".to_owned())' % (k, v)) not in line.group(0):
+            fail(CFG + ": " + name + " does not lock '" + k + "' (value not echoed)")
+with open("flutter/lib/mobile/pages/settings_page.dart", encoding="utf-8") as f:
+    sp = f.read()
+if "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" not in sp:
+    fail("settings_page.dart: QR scanner is not hidden")
+if sp.count(DEPLOY_IF) != 1:
+    fail("settings_page.dart: Deploy tile is not hidden")
+with open(CLIENT, encoding="utf-8") as f:
+    if f.read().count(ID_STRIP) != 1:
+        fail(CLIENT + ": id@server is not blocked")
+with open(UI, encoding="utf-8") as f:
+    if f.read().count(SOCKS_OFF) != 1:
+        fail(UI + ": set_socks still stores a proxy")
+with open(HOME, encoding="utf-8") as f:
+    home = f.read()
+if home.count(NO_SETTINGS_TAB) != 1 or re.search(r'^\s*_pages\.add\(SettingsPage\(\)\);', home, re.M):
+    fail(HOME + ": the Settings tab is still added on Android")
+if home.count(NO_CHAT_TAB) != 1 or "ChatPage(type: ChatPageType.mobileMain)" in home or "_chatPageTabIndex = _pages" in home:
+    fail(HOME + ": the Chat tab is still added on Android")
+if home.count(NO_TAB_BAR) != 1:
+    fail(HOME + ": the tab bar is still built for a single page")
+with open(SERVER_PAGE, encoding="utf-8") as f:
+    srv = f.read()
+if srv.count(NO_CHAT_BUTTON) != 1:
+    fail(SERVER_PAGE + ": the client card's chat button is still shown on Android")
+if srv.count(NOTICE_IMPORT) != 1 or srv.count(NOTICE) != 1:
+    fail(SERVER_PAGE + ": licence notice missing")
 
 edit("flutter/android/app/build.gradle", r'applicationId "[^"]*"', 'applicationId "%s"' % app_id)
 
@@ -126,5 +319,8 @@ if gh:
         f.write("NEWDAYS_VERSION_CODE=%d\nNEWDAYS_VERSION_NAME=%s\n" % (code, name))
 print("version: code=%d name=%s" % (code, name))
 print("branding applied: app name, application id, placeholder icons")
-print("server config applied (3 values set)")
+print("server config applied (3 values set, locked: %s; local: %s; built-in: %s; hard: %s; id@server blocked; "
+      "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
+      % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
+         ", ".join(k for k, _ in HARD)))
 PY

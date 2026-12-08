@@ -57,9 +57,91 @@ jobs:
       - name: apply-config dry run (placeholder values)
         env:
           NEWDAYS_RENDEZVOUS_HOST: rd.example.com
-          NEWDAYS_RELAY_HOST: rd.example.com
+          # Relay differs from the rendezvous host so the check below catches swapped values.
+          NEWDAYS_RELAY_HOST: relay.example.com
           NEWDAYS_RS_PUB_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
         run: newdays/apply-config.sh
+
+      # The server lock must be in the patched tree (placeholder values only, so printing them would be harmless,
+      # but the checks stay quiet anyway). apply-config.sh also self-checks in every real build.
+      - name: Server lock is applied (dry-run tree)
+        run: |
+          cfg=libs/hbb_common/src/config.rs
+          sp=flutter/lib/mobile/pages/settings_page.dart
+          fail=0
+          err() { echo "::error::$1"; fail=1; }
+          # Each locked map: declared exactly once, and that line is ours.
+          for map in OVERWRITE_SETTINGS BUILTIN_SETTINGS OVERWRITE_LOCAL_SETTINGS HARD_SETTINGS; do
+            n="$(grep -cE "^\s*pub static ref $map: " "$cfg" || true)"
+            [ "$n" = 1 ] || err "$map declared $n times (expected 1)"
+            grep -E "^\s*pub static ref $map: " "$cfg" | grep -qF '// NEWDAYS' || err "$map is not our initializer"
+          done
+          ovr="$(grep -E '^\s*pub static ref OVERWRITE_SETTINGS: ' "$cfg")"
+          bin="$(grep -E '^\s*pub static ref BUILTIN_SETTINGS: ' "$cfg")"
+          loc="$(grep -E '^\s*pub static ref OVERWRITE_LOCAL_SETTINGS: ' "$cfg")"
+          hrd="$(grep -E '^\s*pub static ref HARD_SETTINGS: ' "$cfg")"
+          for kv in '"custom-rendezvous-server".to_owned(), "rd.example.com".to_owned()' \
+                    '"relay-server".to_owned(), "relay.example.com".to_owned()' \
+                    '"key".to_owned(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned()' \
+                    '"api-server".to_owned(), "".to_owned()' \
+                    '"allow-remote-config-modification".to_owned(), "N".to_owned()'; do
+            grep -qF "($kv)" <<<"$ovr" || err "OVERWRITE_SETTINGS does not lock ${kv%%.to_owned*}"
+          done
+          # proxy-url must never be in OVERWRITE_SETTINGS: its mere presence (even "") forces every connection
+          # through a proxy (Config::get_network_type).
+          ! grep -qF '"proxy-url"' <<<"$ovr" || err "OVERWRITE_SETTINGS must not contain proxy-url"
+          for kv in '"hide-server-settings".to_owned(), "Y".to_owned()' \
+                    '"allow-deep-link-server-settings".to_owned(), "N".to_owned()' \
+                    '"register-device".to_owned(), "N".to_owned()' \
+                    '"hide-proxy-settings".to_owned(), "Y".to_owned()'; do
+            grep -qF "($kv)" <<<"$bin" || err "BUILTIN_SETTINGS does not set ${kv%%.to_owned*}"
+          done
+          grep -qF '("enable-check-update".to_owned(), "N".to_owned())' <<<"$loc" \
+            || err "OVERWRITE_LOCAL_SETTINGS does not lock enable-check-update"
+          grep -qF '("disable-account".to_owned(), "Y".to_owned())' <<<"$hrd" \
+            || err "HARD_SETTINGS does not set disable-account (login entries shown)"
+          grep -qF '("conn-type".to_owned(), "incoming".to_owned())' <<<"$hrd" \
+            || err "HARD_SETTINGS does not set conn-type=incoming (device can connect out)"
+          grep -qF 'pub const RENDEZVOUS_SERVERS: &[&str] = &["rd.example.com"];' "$cfg" || err "RENDEZVOUS_SERVERS not baked"
+          grep -qF 'pub const RS_PUB_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";' "$cfg" || err "RS_PUB_KEY not baked"
+          grep -qF "mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y' ? [] : [ScanButton()]" "$sp" \
+            || err "QR scanner (server import) not hidden"
+          grep -qF "if (isAndroid && !bind.isOutgoingOnly() && bind.mainGetBuildinOption(key: 'register-device') != 'N') // NEWDAYS" "$sp" \
+            || err "Deploy tile not hidden"
+          grep -qF "id = id.split('@').next().unwrap_or_default().to_owned();" src/client.rs \
+            || err "id@server not blocked in src/client.rs"
+          # set_socks: the body must open with our marker and, two lines on, the empty Socks5Server.
+          n="$(grep -cF 'pub fn set_socks(' src/ui_interface.rs || true)"
+          [ "$n" = 1 ] || err "set_socks defined $n times in src/ui_interface.rs (expected 1)"
+          socks="$(grep -A3 -F 'pub fn set_socks(' src/ui_interface.rs | tr -d '\r')"
+          [ "$(sed -n 2p <<<"$socks")" = '    // NEWDAYS: proxy lock. Ignore the arguments: never store a proxy (an empty one means "none").' ] \
+            && [ "$(sed -n 4p <<<"$socks")" = '    let socks = config::Socks5Server::default();' ] \
+            || err "set_socks not neutralised in src/ui_interface.rs"
+          # Android is one screen: the Share screen. No Settings, Connect or Chat tab, no tab bar, no chat button on the
+          # client card (it selected the Chat tab), and the licence notice (AGPL-3.0 s5(d)) at the bottom of the screen.
+          home=flutter/lib/mobile/pages/home_page.dart
+          srv=flutter/lib/mobile/pages/server_page.dart
+          grep -qF 'if (!isAndroid) _pages.add(SettingsPage()); // NEWDAYS' "$home" || err "Settings tab not removed on Android"
+          ! grep -qE '^\s*_pages\.add\(SettingsPage\(\)\);' "$home" || err "Settings tab still added unconditionally"
+          grep -qF '_pages.add(ServerPage()); // NEWDAYS' "$home" || err "Share screen not added alone on Android"
+          ! grep -qF 'ChatPage(type: ChatPageType.mobileMain)' "$home" || err "Chat tab still added on Android"
+          ! grep -qF '_chatPageTabIndex = _pages' "$home" || err "chat tab index still set (isChatPageCurrentTab)"
+          grep -qF 'bottomNavigationBar: _pages.length < 2 ? null : BottomNavigationBar( // NEWDAYS' "$home" \
+            || err "tab bar still built for a single page (BottomNavigationBar asserts 2+ items)"
+          grep -qF 'child: isAndroid || client.isFileTransfer || !client.authorized // NEWDAYS' "$srv" \
+            || err "client card chat button (selects the removed Chat tab) still shown on Android"
+          grep -qF "import 'package:url_launcher/url_launcher.dart' show launchUrl; // NEWDAYS" "$srv" \
+            || err "licence notice: url_launcher import missing"
+          # The notice must be the line right after the spacer that ends the Share screen column.
+          n="$(grep -cF 'SizedBox.fromSize(size: const Size(0, 15.0)),' "$srv" || true)"
+          [ "$n" = 1 ] || err "Share screen spacer found $n times in $srv (expected 1)"
+          grep -A1 -F 'SizedBox.fromSize(size: const Size(0, 15.0)),' "$srv" | tr -d '\r' | sed -n 2p \
+            | grep -F '// NEWDAYS: licence notice' \
+            | grep -F "launchUrl(Uri.parse('https://github.com/jaselee0905/newdays-remote'))" \
+            | grep -F "'Based on RustDesk (AGPL-3.0). Source: github.com/jaselee0905/newdays-remote'" \
+            | grep -F 'fontSize: 12' | grep -F 'const Color(0xFF555555)' >/dev/null \
+            || err "licence notice missing on the Share screen (or not right after its spacer, or not 12 px #555555)"
+          exit "$fail"
 
       - name: Install Flutter ${{ env.ANDROID_FLUTTER_VERSION }}
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
@@ -337,7 +419,7 @@ jobs:
         if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
         run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
 
-      # Prints only "server config applied (3 values set)" plus the non-secret version line. No diff, no set -x.
+      # Prints only the version line and the summary lines (key names, never values). No diff, no set -x.
       # The server secrets exist only in this step's environment.
       - name: Apply Newdays config
         env:
