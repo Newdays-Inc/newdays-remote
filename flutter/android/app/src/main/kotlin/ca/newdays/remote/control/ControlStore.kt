@@ -47,11 +47,13 @@ sealed class Opened {
  * How [KeystoreSecretBox] classifies an open (pure, JVM-tested in ControlStoreTest). Invalid = this value can never be
  * opened, so the store is moved aside and starts empty (a new password, s4.3) instead of answering `busy` forever: a
  * wrong-size IV or bad GCM parameters (malformed value), a bad tag (tampered, wrong key or wrong associated data), a key
- * the Keystore cannot recover, or a key it refuses for good: an InvalidKeyException that is a
- * KeyPermanentlyInvalidatedException, or that has no KeyStoreException among its causes. Android's Keystore wraps a
- * daemon failure (busy, system error, ...) into an InvalidKeyException CAUSED BY a KeyStoreException: that one is
- * transient, so it is Unavailable like anything else (ProviderException, ...) and retried later; it must never make the
- * store start over with a new password (wave 5.4, newdays/DEVIATIONS.md).
+ * the Keystore cannot recover (an UnrecoverableKeyException with no KeyStoreException among its causes), or a key it
+ * refuses for good: an InvalidKeyException that is a KeyPermanentlyInvalidatedException, or that has no
+ * KeyStoreException among its causes. Android's Keystore wraps a daemon failure (busy, system error, ...) into an
+ * InvalidKeyException, or on the key lookup an UnrecoverableKeyException, CAUSED BY a KeyStoreException: that one is
+ * treated as transient, so it is Unavailable like anything else (ProviderException, ...) and retried later (bounded by
+ * UnavailableStreak); it must never make the store start over with a new password at once (wave 5.4,
+ * newdays/DEVIATIONS.md).
  */
 object SealedValues {
     const val IV_BYTES = 12
@@ -65,8 +67,10 @@ object SealedValues {
     fun classify(e: Throwable, permanentlyInvalidated: String = PERMANENTLY_INVALIDATED): Opened = when (e) {
         is AEADBadTagException,
         is InvalidAlgorithmParameterException,
-        is UnrecoverableKeyException,
         -> Opened.Invalid
+        // AndroidKeyStoreProvider wraps every Keystore error of the key lookup except KEY_NOT_FOUND and
+        // KEY_PERMANENTLY_INVALIDATED into this, with the KeyStoreException as its cause: same rule as below.
+        is UnrecoverableKeyException -> if (causedByKeyStore(e)) Opened.Unavailable else Opened.Invalid
         is InvalidKeyException -> {
             // KeyPermanentlyInvalidatedException, or not caused by the Keystore: Invalid. Caused by a KeyStoreException:
             // always Unavailable, whatever it says about itself (Keystore system errors report isTransientFailure()

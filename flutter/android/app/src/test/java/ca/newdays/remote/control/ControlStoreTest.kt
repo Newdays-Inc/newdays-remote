@@ -253,6 +253,19 @@ class ControlStoreTest {
         }
     }
 
+    private fun unrecoverable(cause: Throwable?) =
+        java.security.UnrecoverableKeyException("Failed to obtain information about key").apply { cause?.let { initCause(it) } }
+
+    @Test
+    fun `an UnrecoverableKeyException caused by a KeyStoreException (key lookup) is Unavailable, without one Invalid`() {
+        val ks = Api33.KeyStoreException(transient = false, system = true)
+        assertTrue(classify(unrecoverable(ks)) === Opened.Unavailable)
+        assertTrue(classify(unrecoverable(java.security.KeyStoreException())) === Opened.Unavailable)
+        assertTrue(classify(unrecoverable(RuntimeException(ks))) === Opened.Unavailable) // nested
+        assertTrue(classify(unrecoverable(null)) === Opened.Invalid)
+        assertTrue(classify(unrecoverable(RuntimeException("no keystore"))) === Opened.Invalid)
+    }
+
     @Test
     fun `a KeyStoreException cause is Unavailable even when it says it is not transient (system error)`() {
         val ks = Api33.KeyStoreException(transient = false, system = true)
