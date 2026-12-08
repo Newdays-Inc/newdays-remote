@@ -82,7 +82,6 @@ object NewdaysCapture {
                 if (mirror.start(width, height, dpi)) {
                     source = mirror
                     lifecycle.created(size)
-                    Log.i(TAG, "mirror created ${width}x$height dpi=$dpi")
                     report(CaptureMode.MIRROR)
                 } else {
                     report(lifecycle.createFailed(granted))

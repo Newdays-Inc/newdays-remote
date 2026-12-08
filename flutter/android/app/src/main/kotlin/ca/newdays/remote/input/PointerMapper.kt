@@ -40,19 +40,20 @@ sealed class InjectOp {
 
 /**
  * State of the injected pointer: the position and whether the finger is down. Not thread-safe: InjectInputSink
- * confines it to its input thread.
+ * guards it with its queue lock.
  *
  * Mouse masks (`mask = (buttons << 3) | type`, s2.5; upstream's InputService constants):
  *  - 0 / LEFT_MOVE: position (a move while left is held drags the finger), as upstream;
- *  - LEFT_DOWN / LEFT_UP: finger down / up. A press held still becomes the app's own long press (the real finger stays
- *    down, so upstream's hold timer is not needed). Differs: down and up also set the position (upstream uses the
- *    last move);
- *  - RIGHT_UP: long press at the pointer, as upstream. Differs: ignored while the finger is down (upstream's long
- *    press cancels the drag gesture; an injected second press would corrupt the touch stream);
+ *  - LEFT_DOWN / LEFT_UP: finger down / up at the last move position, as upstream: RustDesk's client sends the
+ *    buttons with x = y = 0, the position comes only with moves. A press held still becomes the app's own long press
+ *    (the real finger stays down, so upstream's hold timer is not needed);
+ *  - RIGHT_UP: long press at the last move position, as upstream. Differs: ignored while the finger is down
+ *    (upstream's long press cancels the drag gesture; an injected second press would corrupt the touch stream);
  *  - BACK_UP: BACK key, as upstream;
  *  - WHEEL_BUTTON_DOWN / WHEEL_BUTTON_UP: middle click = HOME, held for [RECENTS_HOLD_MS] = RECENTS, as upstream
  *    (decided at the release instead of by a timer, so RECENTS comes at the release);
- *  - MOUSE_TYPE_WHEEL: wheel tick, the delta in y (y < 0 = down): a MOUSE_WHEEL_STEP px swipe, dropped when y = 0 or
+ *  - MOUSE_TYPE_WHEEL: wheel tick at the last move position, the delta in y (y < 0 = down): a MOUSE_WHEEL_STEP px
+ *    swipe, dropped when y = 0 or
  *    the pointer is less than MOUSE_WHEEL_STEP from the top, as upstream. Differs: also dropped while the finger is
  *    down (a second injected press would corrupt the touch stream);
  *  - anything else (right down, right drag, legacy wheel masks, trackpad): ignored, as upstream.
@@ -77,21 +78,19 @@ class PointerMapper {
                 move(rx, ry, scale, maxX, maxY)
                 return if (isDown) listOf(InjectOp.Touch(InjectOp.Phase.MOVE, x, y)) else emptyList()
             }
+            // Buttons carry no position (the client sends 0, 0): they act at the last move position, as upstream.
             LEFT_DOWN -> {
-                move(rx, ry, scale, maxX, maxY)
-                if (isDown) return listOf(InjectOp.Touch(InjectOp.Phase.MOVE, x, y))
+                if (isDown) return emptyList() // never a second finger
                 isDown = true
                 return listOf(InjectOp.Touch(InjectOp.Phase.DOWN, x, y))
             }
             LEFT_UP -> {
                 if (!isDown) return emptyList()
-                move(rx, ry, scale, maxX, maxY)
                 isDown = false
                 return listOf(InjectOp.Touch(InjectOp.Phase.UP, x, y))
             }
             RIGHT_UP -> {
                 if (isDown) return emptyList()
-                move(rx, ry, scale, maxX, maxY)
                 return listOf(InjectOp.LongPress(x, y))
             }
             BACK_UP -> return listOf(InjectOp.Key(KeyEvent.KEYCODE_BACK))

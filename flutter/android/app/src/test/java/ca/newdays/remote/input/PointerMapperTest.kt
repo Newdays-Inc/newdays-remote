@@ -67,22 +67,47 @@ class PointerMapperTest {
     }
 
     @Test
-    fun dragMovesTheFinger() {
+    fun buttonsSentAtZeroActAtTheLastMovePosition() {
+        // The device test: RustDesk's client sends LEFT_DOWN / LEFT_UP with x = y = 0; the position comes only with
+        // moves. As upstream, the buttons act at the last move position, never at the top-left corner.
         val p = PointerMapper()
-        p.m(LEFT_DOWN, 10, 10)
+        p.m(0, 800, 500)
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 800, 500)), p.m(LEFT_DOWN, 0, 0))
+        assertEquals(listOf(InjectOp.Touch(Phase.UP, 800, 500)), p.m(LEFT_UP, 0, 0))
+        assertEquals(800, p.x)
+        assertEquals(500, p.y)
+    }
+
+    @Test
+    fun aClickWithNoMoveBeforeItIsAtTheStartPosition() {
+        // Nothing moved yet: the pointer is at upstream's start position (0, 0); the button coordinates are not used.
+        val p = PointerMapper()
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 0, 0)), p.m(LEFT_DOWN, 300, 400))
+        assertEquals(listOf(InjectOp.Touch(Phase.UP, 0, 0)), p.m(LEFT_UP, 300, 400))
+    }
+
+    @Test
+    fun dragMovesTheFingerAndEndsWithoutAJump() {
+        val p = PointerMapper()
+        p.m(0, 10, 10)
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 10, 10)), p.m(LEFT_DOWN, 0, 0))
         assertEquals(listOf(InjectOp.Touch(Phase.MOVE, 50, 60)), p.m(LEFT_MOVE, 50, 60))
         // A plain move while the finger is down (a controller that drops the button bit) still drags.
         assertEquals(listOf(InjectOp.Touch(Phase.MOVE, 70, 80)), p.m(0, 70, 80))
-        assertEquals(listOf(InjectOp.Touch(Phase.UP, 70, 80)), p.m(LEFT_UP, 70, 80))
+        // The up (sent at 0, 0) lifts the finger where the drag ended: no jump to the corner (the notification shade).
+        assertEquals(listOf(InjectOp.Touch(Phase.UP, 70, 80)), p.m(LEFT_UP, 0, 0))
     }
 
     @Test
     fun upWithoutDownAndDoubleDownAreSafe() {
         val p = PointerMapper()
         assertTrue(p.m(LEFT_UP, 5, 5).isEmpty())
-        p.m(LEFT_DOWN, 5, 5)
+        p.m(0, 5, 5)
+        p.m(LEFT_DOWN, 0, 0)
         // A second down without an up never starts a second finger.
-        assertEquals(listOf(InjectOp.Touch(Phase.MOVE, 9, 9)), p.m(LEFT_DOWN, 9, 9))
+        assertTrue(p.m(LEFT_DOWN, 9, 9).isEmpty())
+        assertEquals(5, p.x)
+        assertTrue(p.isDown)
     }
 
     @Test
@@ -104,11 +129,14 @@ class PointerMapperTest {
         // pos (no half scale): the D3 Pro's 1920 x 1080 screen, the client's coordinates land where they were clicked,
         // corners included; nothing collapses to the bottom-right corner.
         val p = PointerMapper()
-        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 960, 540)), p.m(LEFT_DOWN, 960, 540))
-        assertEquals(listOf(InjectOp.Touch(Phase.UP, 960, 540)), p.m(LEFT_UP, 960, 540))
+        p.m(0, 960, 540)
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 960, 540)), p.m(LEFT_DOWN, 0, 0))
+        assertEquals(listOf(InjectOp.Touch(Phase.UP, 960, 540)), p.m(LEFT_UP, 0, 0))
+        p.m(0, 0, 0)
         assertEquals(listOf(InjectOp.Touch(Phase.DOWN, 0, 0)), p.m(LEFT_DOWN, 0, 0))
         p.m(LEFT_UP, 0, 0)
-        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, maxX, maxY)), p.m(LEFT_DOWN, maxX, maxY))
+        p.m(0, maxX, maxY)
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, maxX, maxY)), p.m(LEFT_DOWN, 0, 0))
     }
 
     @Test
@@ -116,7 +144,8 @@ class PointerMapperTest {
         // The device-test failure, pinned: 1920-space coordinates multiplied by a half-scale factor of 2 are clamped
         // to the bottom-right corner. pos therefore never runs at scale 2 (CapabilityPolicy.halfScale).
         val p = PointerMapper()
-        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, maxX, maxY)), p.m(LEFT_DOWN, 1200, 700, scale = 2))
+        p.m(0, 1200, 700, scale = 2)
+        assertEquals(listOf(InjectOp.Touch(Phase.DOWN, maxX, maxY)), p.m(LEFT_DOWN, 0, 0, scale = 2))
     }
 
     @Test
@@ -128,12 +157,22 @@ class PointerMapperTest {
     }
 
     @Test
-    fun rightClickIsALongPressButNotWhileDraggingUnlikeUpstream() {
+    fun rightClickIsALongPressAtTheLastMovePosition() {
+        // As upstream (longPress(mouseX, mouseY)): the right button's own coordinates (0, 0) are not used.
+        val p = PointerMapper()
+        p.m(0, 20, 30)
+        assertEquals(listOf(InjectOp.LongPress(20, 30)), p.m(RIGHT_UP, 0, 0))
+        assertEquals(20, p.x)
+        assertEquals(30, p.y)
+    }
+
+    @Test
+    fun rightClickWhileDraggingIsIgnoredUnlikeUpstream() {
         // Upstream's long press cancels its drag gesture; a second injected press would corrupt the touch stream.
         val p = PointerMapper()
-        assertEquals(listOf(InjectOp.LongPress(20, 30)), p.m(RIGHT_UP, 20, 30))
-        p.m(LEFT_DOWN, 20, 30)
-        assertTrue(p.m(RIGHT_UP, 20, 30).isEmpty())
+        p.m(0, 20, 30)
+        p.m(LEFT_DOWN, 0, 0)
+        assertTrue(p.m(RIGHT_UP, 0, 0).isEmpty())
     }
 
     @Test
@@ -191,7 +230,8 @@ class PointerMapperTest {
     @Test
     fun wheelTicksWhileDraggingAreDroppedUnlikeUpstream() {
         val p = PointerMapper()
-        p.m(LEFT_DOWN, 500, 500)
+        p.m(0, 500, 500)
+        p.m(LEFT_DOWN, 0, 0)
         assertTrue(p.m(MOUSE_TYPE_WHEEL, 0, 120).isEmpty())
     }
 
@@ -236,7 +276,8 @@ class PointerMapperTest {
     @Test
     fun resetLiftsAHeldFingerOnce() {
         val p = PointerMapper()
-        p.m(LEFT_DOWN, 40, 50)
+        p.m(0, 40, 50)
+        p.m(LEFT_DOWN, 0, 0)
         assertEquals(listOf(InjectOp.Touch(Phase.UP, 40, 50)), p.reset())
         assertFalse(p.isDown)
         assertTrue(p.reset().isEmpty())

@@ -4,14 +4,15 @@
 // INJECT_EVENTS (probe check 5, PASSED on the D3 Pro 2026-12-07: a tap, then HOME brought the launcher to the front).
 // Without the grant they throw SecurityException: the sink reports it and NewdaysInput falls back (CapabilityPolicy).
 // Every injection runs on one input thread, in order, never on the main thread (Instrumentation refuses it) and never
-// on the Rust thread that delivered the event (injection waits for the target app). Key content is never logged.
+// on the Rust thread that delivered the event (injection waits for the target app). Work waits in an InjectQueue,
+// where a run of drag moves collapses to the newest (each injection waits for a frame; replaying every move lagged
+// seconds behind a fast drag). Key content is never logged.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.input
 
 import android.app.Instrumentation
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -28,8 +29,13 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private val handler = Handler(HandlerThread("NewdaysInput").apply { start() }.looper)
     private val instrumentation = Instrumentation()
 
-    // Input thread only.
+    // Guarded by lock: the mapper runs on the caller's thread, so the queue holds positions and coalesces moves.
+    private val lock = Any()
     private val mapper = PointerMapper()
+    private val queue = InjectQueue()
+    private var draining = false
+
+    // Input thread only.
     private val held = HeldKeys()
     private var downTime = 0L
     private var refused = false
@@ -43,19 +49,15 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
         val maxX = SCREEN_INFO.width * scale - 1
         val maxY = SCREEN_INFO.height * scale - 1
         val now = SystemClock.uptimeMillis()
-        // TEMPORARY diagnostics (wave 5.5 device test; gate or remove before merge). Coordinates only, never text.
-        if (DIAG) {
-            Log.i(TAG, "pointer kind=$kind mask=$mask raw=$x,$y scale=$scale max=$maxX,$maxY " +
-                "screenInfo=${SCREEN_INFO.width}x${SCREEN_INFO.height}@${SCREEN_INFO.dpi}")
-        }
-        handler.post {
+        synchronized(lock) {
             val ops = if (kind == 0) mapper.touch(mask, x, y, scale, maxX, maxY) else mapper.mouse(mask, x, y, scale, maxX, maxY, now)
-            perform(ops)
+            for (op in ops) queue.add(Pending.Op(op))
+            scheduleLocked()
         }
     }
 
     override fun key(bytes: ByteArray) {
-        handler.post { injectKey(bytes) }
+        enqueue { injectKey(bytes) }
     }
 
     /**
@@ -63,13 +65,12 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
      * the system throws SecurityException and the sink is refused before any real event is sent.
      */
     fun selfTest() {
-        handler.post {
+        enqueue {
             refused = false // a new decision (new session): try again
             inject {
                 val t = SystemClock.uptimeMillis()
                 val ev = MotionEvent.obtain(t, t, MotionEvent.ACTION_HOVER_MOVE, -1f, -1f, 0)
                 ev.source = InputDevice.SOURCE_MOUSE
-                if (DIAG) Log.i(TAG, "self-test hover (sdk=${Build.VERSION.SDK_INT})")
                 try { instrumentation.sendPointerSync(ev) } finally { ev.recycle() }
             }
         }
@@ -77,27 +78,52 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
 
     /** A session ended or capture restarted: lift a finger that is still down and release every held key. */
     fun releaseHeld() {
-        handler.post {
-            perform(mapper.reset())
-            val now = SystemClock.uptimeMillis()
-            for (code in held.releaseAll()) {
-                inject { instrumentation.sendKeySync(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0)) }
+        synchronized(lock) {
+            for (op in mapper.reset()) queue.add(Pending.Op(op))
+            queue.add(Pending.Task {
+                val now = SystemClock.uptimeMillis()
+                for (code in held.releaseAll()) {
+                    inject { instrumentation.sendKeySync(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0)) }
+                }
+            })
+            scheduleLocked()
+        }
+    }
+
+    private fun enqueue(work: () -> Unit) {
+        synchronized(lock) {
+            queue.add(Pending.Task(work))
+            scheduleLocked()
+        }
+    }
+
+    /** Start the input thread on the queue unless it is already working through it. Hold [lock]. */
+    private fun scheduleLocked() {
+        if (draining) return
+        draining = true
+        handler.post(drain)
+    }
+
+    /** Input thread: run the queued work in order until the queue is empty. */
+    private val drain = Runnable {
+        while (true) {
+            val item = synchronized(lock) {
+                queue.poll().also { if (it == null) draining = false }
+            } ?: break
+            when (item) {
+                is Pending.Op -> perform(item.op)
+                is Pending.Task -> item.work()
             }
         }
     }
 
-    private fun perform(ops: List<InjectOp>) {
-        for (op in ops) {
-            if (refused) return
-            when (op) {
-                is InjectOp.Touch -> touch(op.phase, op.x, op.y)
-                is InjectOp.Swipe -> swipe(op.x, op.fromY, op.toY)
-                is InjectOp.LongPress -> longPress(op.x, op.y)
-                is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) {
-                    if (DIAG) Log.i(TAG, "inject key down+up code=${op.keyCode}") // BACK, HOME or RECENTS only
-                    inject { instrumentation.sendKeyDownUpSync(op.keyCode) }
-                }
-            }
+    private fun perform(op: InjectOp) {
+        if (refused) return
+        when (op) {
+            is InjectOp.Touch -> touch(op.phase, op.x, op.y)
+            is InjectOp.Swipe -> swipe(op.x, op.fromY, op.toY)
+            is InjectOp.LongPress -> longPress(op.x, op.y)
+            is InjectOp.Key -> if (KeyPlan.isAllowed(op.keyCode)) inject { instrumentation.sendKeyDownUpSync(op.keyCode) }
         }
     }
 
@@ -143,10 +169,6 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
                 down, time, action, 1, arrayOf(props), arrayOf(coords),
                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
             )
-            if (DIAG) {
-                Log.i(TAG, "inject motion ${MotionEvent.actionToString(action)} at=$x,$y down=$down time=$time " +
-                    "source=0x${Integer.toHexString(ev.source)}")
-            }
             try { instrumentation.sendPointerSync(ev) } finally { ev.recycle() }
         }
     }
@@ -207,8 +229,6 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
     private fun sendKey(ev: KeyEvent) {
         if (refused) return
         var sent = false
-        // Action and key code only, and no code for printing keys: what was typed is never logged.
-        if (DIAG) Log.i(TAG, "inject key action=${ev.action} code=${if (ev.isPrintingKey) "printable" else ev.keyCode}")
         inject {
             instrumentation.sendKeySync(ev)
             sent = true
@@ -241,9 +261,6 @@ class InjectInputSink(private val onRefused: () -> Unit) : InputSink {
 
     companion object {
         private const val TAG = "NewdaysInput"
-
-        /** TEMPORARY: per-event diagnostics for the wave 5.5 device test (coordinates and key codes only). */
-        private const val DIAG = true
         private const val SWIPE_STEPS = 5
         private const val SWIPE_MS = WHEEL_DURATION // upstream wheel gesture length
     }
