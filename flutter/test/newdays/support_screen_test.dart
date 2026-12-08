@@ -3,20 +3,43 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter_hbb/newdays/report_api.dart';
+import 'package:flutter_hbb/newdays/report_screen.dart';
 import 'package:flutter_hbb/newdays/support_app.dart';
 import 'package:flutter_hbb/newdays/support_screen.dart';
 import 'package:flutter_hbb/newdays/theme.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// Counts the retries the Support screen triggers; the report screen is not under test here.
+class _CountingApi implements ReportApi {
+  int retries = 0;
+
+  @override
+  Future<TextCheck> check(String text) async => TextCheck.unavailable;
+
+  @override
+  Future<ReportOutcome> send(String text) async => ReportOutcome.saved;
+
+  @override
+  Future<void> retryPending() async => retries++;
+}
+
 void main() {
-  Future<void> pumpScreen(WidgetTester tester, {VoidCallback? onReport}) async {
+  Future<void> pumpScreen(
+    WidgetTester tester, {
+    VoidCallback? onReport,
+    ReportApi? api,
+  }) async {
     await tester.binding.setSurfaceSize(const Size(1920, 1080));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
         theme: newdaysTheme(),
-        home: SupportScreen(onReportIssue: onReport),
+        home: SupportScreen(
+          onReportIssue: onReport,
+          api: api ?? _CountingApi(),
+        ),
       ),
     );
     await tester.pump();
@@ -84,7 +107,7 @@ void main() {
     expect(style.textStyle!.resolve({})!.fontWeight, FontWeight.bold);
   });
 
-  testWidgets('button calls the report callback; inert by default', (
+  testWidgets('button calls the report callback; opens the report screen by default', (
     tester,
   ) async {
     var pressed = 0;
@@ -94,8 +117,25 @@ void main() {
 
     await pumpScreen(tester);
     await tester.tap(find.text('Report an issue'));
-    await tester.pump();
-    expect(find.byType(SupportScreen), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byType(ReportScreen), findsOneWidget);
+    expect(find.text('What is wrong? A few words are enough.'), findsOneWidget);
+  });
+
+  testWidgets('opening the Support screen retries pending reports, and coming back to the front', (
+    tester,
+  ) async {
+    final api = _CountingApi();
+    await pumpScreen(tester, api: api);
+    expect(api.retries, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(api.retries, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(api.retries, 2);
   });
 
   testWidgets('paper background and the AGPL line in ink-soft, 12', (

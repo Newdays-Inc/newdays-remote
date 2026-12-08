@@ -1,0 +1,58 @@
+// NEWDAYS: the dev test harness app ca.newdays.fleet.remote.harness (spec PHASE5 s4.6, wave 5.9). dev only, signed
+// with the same dev key as the dev builds (CI: flutter/android/key.properties, written by the android job). It stands
+// in for the updater's issue provider (PHASE4 s6.5) until updater wave 4.11 exists; wave 5.3 adds the control client.
+// No dependencies besides the Kotlin standard library.
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+}
+
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("../../flutter/android/key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+android {
+    namespace "ca.newdays.fleet.remote.harness"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "ca.newdays.fleet.remote.harness"
+        // hasSigningCertificate and the D3 Pro (Android 13) need nothing older.
+        minSdk 28
+        targetSdk 36
+        versionCode 1
+        versionName "5.9"
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreProperties["storeFile"]) {
+                storeFile file(keystoreProperties["storeFile"])
+                storePassword keystoreProperties["storePassword"]
+                keyAlias keystoreProperties["keyAlias"]
+                keyPassword keystoreProperties["keyPassword"]
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystoreProperties["storeFile"]) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

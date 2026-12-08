@@ -78,7 +78,7 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
 * **dev** (`newdays-remote-DEV-...apk`): today's behaviour, the stock Share screen described above. For the
   workbench.
 * **pos** (`newdays-remote-POS-...apk`): **Newdays Support**, the app merchants see. Launcher icon "Newdays Support";
-  one screen (logo, "Need help? Tell us what is wrong.", a "Report an issue" button that does nothing until wave 5.9,
+  one screen (logo, "Need help? Tell us what is wrong.", a "Report an issue" button (wave 5.9, below),
   and the AGPL line); no ID, password, start/stop or toggles. **Zero prompts**: no anti-scam warning, no folder picker,
   no notification-permission request, no MediaProjection consent, no accessibility or overlay settings screen, no
   accept dialog, no stop control, no boot toast. It starts by itself on boot, after an update and when the app opens,
@@ -115,7 +115,8 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
 * Tests: `flutter/test/newdays/` (Support screen, logo asset, colours), `flutter/test/newdays_pos/` (run with the pos
   dart-define), `flutter/android/app/src/test/` (JUnit: chat state, pos policy incl. the fail-closed decision, event
   parsing, and since wave 5.5 the capture/input policy, the capture and input lifecycles, the frame check, the
-  pointer and key mapping). **On every PR** the unit job runs these, the dry run (twice: the second run must change
+  pointer and key mapping; since wave 5.9 the report text golden vectors, the pending-reports store, the hand-off
+  bridge, the sender and the retry triggers); since wave 5.9 also `flutter/test/newdays/report_screen_test.dart`. **On every PR** the unit job runs these, the dry run (twice: the second run must change
   nothing) and the
   merged manifests of both flavors (`newdays/check_manifest.py`: pos has LAUNCHER and no accessibility service,
   InputService, floating window, RECORD_AUDIO or mediaProjection type; dev keeps the stock declarations). **PRs build
@@ -166,6 +167,36 @@ picks the path per session:
   `newdays_remove_connection` branch in its `when` (one session ended), and the three `InputService.ctx?.on...`
   calls of `rustPointerInput`/`rustKeyEventInput`, which now run only when `NewdaysInput` did not inject.
 
+## Report an issue (wave 5.9)
+
+Both flavors (spec PHASE5 s14.4; the contract is PHASE4 s6.5). pos: the Support screen's button; dev: a "Report an
+issue" link under the licence notice on the Share screen. The screen has one text field (hint "What is wrong? A few
+words are enough.", counter `n / 1000`), Send and Cancel. **Nothing else is collected**: no screenshot, no device
+data shown, no prompt. After Send it shows "Sent" or "Saved, will send when online" (never an error code).
+
+* The text rules are Kotlin only (`ca.newdays.remote.report.ReportText`, PHASE3 Appendix A, its golden vectors run
+  verbatim in JUnit with the table's SHA-256 pinned); Dart asks it over the `ca.newdays.remote/report` channel for
+  every edit (counter, refused edits past 1000 units or 50 lines, Send enabled).
+* Send writes the report to `files/newdays_pending_reports.json` **first** (atomic write; a corrupt file is moved to
+  `.bad`; at most 20, oldest dropped; `allowBackup=false`), then hands it to the issue provider: authority
+  `ca.newdays.fleet.updater.issues` (pos) or the test harness `ca.newdays.fleet.remote.harness.issues` (dev), only if
+  the provider's package is the expected one and it is signed with the pinned certificate
+  (`BuildConfig.OWN_CERT_SHA256`, from `NEWDAYS_OWN_CERT_SHA256` at apply-config time; empty = every hand-off fails
+  closed and reports stay saved). `queued`/`sent` removes it from the file and polls `getIssueStatus` for up to
+  10 s ("Sent" when it turns `sent`); `rejected`/`bad_argument` drops it ("Saved", logged by reportId only);
+  anything else (not installed, wrong package or signer, exception, `busy`, `outbox_full`, apiVersion < 1) keeps it.
+* Pending reports are retried oldest first at service start, every 15 min while the service runs, when the Support
+  screen opens or comes back to the front, and when the report screen opens (dev); one retry at a time.
+* Logs (`adb logcat -s NewdaysReport`) show reportId, outcome and exception class names, never the text.
+* **Test harness** (`newdays/harness`, dev only): a small app with a fake issue provider. Modes: queued then sent
+  after 3 s, sent, queued, rejected, bad_argument, busy, outbox_full, apiVersion 0, throw. Built and signed with the
+  dev key by `workflow_dispatch` (`newdays-remote-HARNESS-...apk.enc` in the artifact); locally
+  `flutter/android/gradlew -p newdays/harness :app:assembleDebug` after `flutter build apk --config-only`.
+  It needs the same signing key as the app (signature permission `ca.newdays.fleet.permission.SUBMIT_ISSUE`).
+* Hooks (applied by `apply-config.sh`, asserted by the unit job): `MainService` start and destroy (retry timer),
+  `MainActivity.configureFlutterEngine` (channel), the flavors block (`ISSUE_AUTHORITY`, `ISSUE_PACKAGE`,
+  `OWN_CERT_SHA256`), dev Share screen import and link.
+
 ## Running a build
 
 ```
@@ -179,7 +210,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in X.apk.enc -out X.apk -pass 
 
 The artifact keeps its old name `newdays-remote-DEV-build-<versionName>` (dev-signed) but now holds **both**
 encrypted APKs, `newdays-remote-DEV-...-arm64.apk.enc` (stock UI) and `newdays-remote-POS-...-arm64.apk.enc` (Newdays
-Support), with one `SHA256SUMS`.
+Support), and since wave 5.9 the test harness `newdays-remote-HARNESS-....apk.enc`, with one `SHA256SUMS`.
 
 Version: `versionCode = major*1_000_000 + minor*10_000 + patch*100 + VERSION_REV`, `versionName = <upstream>-nd.<rev>`.
 

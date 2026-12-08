@@ -117,3 +117,25 @@ pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_getOption(
     }
 }
 
+/// ca.newdays.remote.NewdaysNative.getMyId(): this device's RustDesk ID for an issue report (wave 5.9), or null.
+/// Read only (`Config::get_id_or`, never `Config::get_id`, which generates and stores an ID): and only once
+/// `FFI.startServer` has set APP_DIR, because the first access to CONFIG loads it from APP_DIR and caches it for the
+/// process (an empty APP_DIR would load the wrong file).
+#[no_mangle]
+pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_getMyId(
+    env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    if config::APP_DIR.read().unwrap().is_empty() {
+        return std::ptr::null_mut();
+    }
+    let mut env = env;
+    let id = config::Config::get_id_or(String::new());
+    if id.is_empty() {
+        return std::ptr::null_mut();
+    }
+    match env.new_string(id) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}

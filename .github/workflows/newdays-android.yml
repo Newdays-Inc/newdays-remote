@@ -30,6 +30,9 @@ concurrency:
 env:
   # Debian frontend for the apt installs below.
   DEBIAN_FRONTEND: noninteractive
+  # SHA-256 of the dev keystore's certificate (public, not a secret). Pins the APK signer check below and is baked into
+  # both APKs as BuildConfig.OWN_CERT_SHA256 (wave 5.9: the issue hand-off only talks to a provider signed with it).
+  DEV_CERT_SHA256: 9ac6db0fdb3bcb783d55d2b46406373ea95ad6d16928ba7c5f1af669963fa2fc
 
 jobs:
   # ---------------------------------------------------------------------------------------------------------------
@@ -274,6 +277,35 @@ jobs:
             # (android:name="android.permission.CAPTURE_SECURE_VIDEO_OUTPUT") but not the manifests' comments about it.
             ! grep -qF 'CAPTURE_SECURE_VIDEO_OUTPUT"' "$f" || err "$f: CAPTURE_SECURE_VIDEO_OUTPUT declared (s7.1)"
           done
+          # ---- Wave 5.9: Report an issue (both flavors). Retry triggers in MainService, the report channel in MainActivity,
+          # the hand-off target per flavor (pos: fixed to the updater) and the certificate pin (empty in the dry run:
+          # every hand-off then fails closed).
+          after "$ms" '        createForegroundNotification()' \
+            'ca.newdays.remote.report.NewdaysReports.onServiceStart(this) // NEWDAYS: report-service-start' "pending reports not retried at service start (15-min timer)"
+          after "$ms" '        ca.newdays.remote.capture.NewdaysCapture.release() // NEWDAYS: capture-release (free the mirror with the service)' \
+            'ca.newdays.remote.report.NewdaysReports.onServiceStop() // NEWDAYS: report-service-stop' "the 15-min report retry timer is not stopped with the service"
+          after "$kt/MainActivity.kt" '        super.configureFlutterEngine(flutterEngine)' \
+            'ca.newdays.remote.report.ReportChannel.register(this, flutterEngine.dartExecutor.binaryMessenger) // NEWDAYS: report-channel' \
+            "report platform channel (Kotlin ReportText) not registered"
+          need "$gr" "pos { buildConfigField \"String\", \"ISSUE_AUTHORITY\", '\"ca.newdays.fleet.updater.issues\"'; buildConfigField \"String\", \"ISSUE_PACKAGE\", '\"ca.newdays.fleet.updater\"' }" \
+            "pos issue hand-off is not fixed to the updater (PHASE4 s6.5)"
+          need "$gr" "dev { buildConfigField \"String\", \"ISSUE_AUTHORITY\", '\"ca.newdays.fleet.remote.harness.issues\"'; buildConfigField \"String\", \"ISSUE_PACKAGE\", '\"ca.newdays.fleet.remote.harness\"' }" \
+            "dev issue hand-off does not target the test harness"
+          need "$gr" "defaultConfig { buildConfigField \"String\", \"OWN_CERT_SHA256\", '\"\"' }" \
+            "dry run without NEWDAYS_OWN_CERT_SHA256 must bake an EMPTY pin (fail closed)"
+          need "$srv" "const ReportScreen())), child: const Text('Report an issue')), // NEWDAYS: dev-report-entry" "dev: no way to the report screen (row 26a)"
+          need "$srv" "import '../../newdays/report_screen.dart' show ReportScreen; // NEWDAYS: dev-report-import" "dev: report screen import missing"
+          for f in flutter/android/app/src/pos/AndroidManifest.xml flutter/android/app/src/dev/AndroidManifest.xml; do
+            need "$f" '<uses-permission android:name="ca.newdays.fleet.permission.SUBMIT_ISSUE" />' "SUBMIT_ISSUE not requested"
+            need "$f" 'android:allowBackup="false"' "allowBackup not off (pending reports, s14.4)"
+          done
+          need flutter/android/app/src/pos/AndroidManifest.xml '<package android:name="ca.newdays.fleet.updater" />' "pos: updater not in <queries>"
+          need flutter/android/app/src/dev/AndroidManifest.xml '<package android:name="ca.newdays.fleet.remote.harness" />' "dev: harness not in <queries>"
+          # Privacy (s14.4): the report code never logs the message text (it logs reportId, outcome, class names).
+          rp=flutter/android/app/src/main/kotlin/ca/newdays/remote/report
+          [ -d "$rp" ] || err "report code missing: $rp"
+          set +e; rp_hits="$(grep -rnE 'log\(.*(message|text|cleaned)[^A-Za-z]' "$rp" | grep -v 'javaClass.simpleName')"; set -e
+          [ -z "$rp_hits" ] || err "report code may log the message text (s14.4): $rp_hits"
           # pos manifest overlay (committed file; the built APK is checked again in the android job).
           pm=flutter/android/app/src/pos/AndroidManifest.xml
           need "$pm" 'android:name="com.carriez.flutter_hbb.InputService"' "P3: InputService not removed in pos"
@@ -390,6 +422,14 @@ jobs:
             [ -n "$m" ] || { echo "::error::merged manifest for ${flavor}Debug not found"; exit 1; }
             python3 newdays/check_manifest.py "$flavor" "$m"
           done
+
+      # Wave 5.9: the dev test harness app (newdays/harness, a standalone Gradle build: fake issue provider) compiles.
+      # Uses the Gradle wrapper the step above generated. Debug only (no signing on PRs).
+      - name: Harness app (compile)
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          flutter/android/gradlew --no-daemon -p newdays/harness :app:assembleDebug
 
   # ---------------------------------------------------------------------------------------------------------------
   bridge:
@@ -619,6 +659,8 @@ jobs:
           NEWDAYS_RENDEZVOUS_HOST: ${{ secrets.NEWDAYS_RENDEZVOUS_HOST }}
           NEWDAYS_RELAY_HOST: ${{ secrets.NEWDAYS_RELAY_HOST }}
           NEWDAYS_RS_PUB_KEY: ${{ secrets.NEWDAYS_RS_PUB_KEY }}
+          # Wave 5.9: both APKs are dev-signed, so both carry the dev certificate as their pin (BuildConfig.OWN_CERT_SHA256).
+          NEWDAYS_OWN_CERT_SHA256: ${{ env.DEV_CERT_SHA256 }}
         run: |
           set +x
           for v in NEWDAYS_RENDEZVOUS_HOST NEWDAYS_RELAY_HOST NEWDAYS_RS_PUB_KEY; do
@@ -703,14 +745,17 @@ jobs:
             cp "build/app/outputs/flutter-apk/app-${flavor}-release.apk" \
               "$GITHUB_WORKSPACE/out/newdays-remote-${up}-${NEWDAYS_VERSION_NAME}-arm64.apk"
           done
+          # Wave 5.9: the dev test harness (fake issue provider), signed with the same dev key (key.properties).
+          cd "$GITHUB_WORKSPACE"
+          flutter/android/gradlew --no-daemon -p newdays/harness :app:assembleRelease
+          cp newdays/harness/app/build/outputs/apk/release/app-release.apk "out/newdays-remote-HARNESS-${NEWDAYS_VERSION_NAME}.apk"
 
       - name: Verify APKs (signature, package, versionCode)
         run: |
           set -o pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           echo "build-tools: $BT"; java -version 2>&1 | head -n 1
-          # Pin the dev certificate (a public fingerprint, not a secret): wrong key = fail.
-          DEV_CERT_SHA256=9ac6db0fdb3bcb783d55d2b46406373ea95ad6d16928ba7c5f1af669963fa2fc
+          # Pin the dev certificate (a public fingerprint, not a secret; workflow env DEV_CERT_SHA256): wrong key = fail.
           for up in DEV POS; do
             APK="out/newdays-remote-${up}-${NEWDAYS_VERSION_NAME}-arm64.apk"
             ls -l "$APK"
@@ -731,6 +776,15 @@ jobs:
             fi
             grep -E "^application-label:'Newdays Support'" <<<"$badging" || { echo "::error::$up: app label is not Newdays Support"; exit 1; }
           done
+          # Wave 5.9: the harness carries the same dev key (signature permission SUBMIT_ISSUE; the app pins the cert).
+          APK="out/newdays-remote-HARNESS-${NEWDAYS_VERSION_NAME}.apk"
+          if ! sig="$("$BT/apksigner" verify --print-certs "$APK" 2>&1)"; then
+            echo "$sig" | head -n 40; echo "::error::HARNESS: apksigner verify failed"; exit 1
+          fi
+          certs="$(grep -oE 'certificate SHA-256 digest: [0-9a-f]{64}' <<<"$sig" | awk '{print $NF}' | sort -u)"
+          [ "$certs" = "$DEV_CERT_SHA256" ] || { echo "::error::HARNESS: not signed by exactly the pinned dev certificate"; exit 1; }
+          badging="$("$BT/aapt2" dump badging "$APK" 2>&1)" || { echo "$badging" | head -n 20; echo "::error::HARNESS: aapt2 failed"; exit 1; }
+          grep -E "^package: name='ca\.newdays\.fleet\.remote\.harness'" <<<"$badging" || { echo "::error::HARNESS: unexpected package"; exit 1; }
 
       # The merged manifests as built (spec s10 row 5.2 acceptance): pos has the LAUNCHER entry, no accessibility
       # service, no mediaProjection/microphone FGS type, no RECORD_AUDIO, no floating window, starts after an update;
@@ -794,15 +848,14 @@ jobs:
           if [ -z "$ARTIFACT_PASSPHRASE" ]; then echo "::error::secret ARTIFACT_PASSPHRASE is not set"; exit 1; fi
           if [ "${#ARTIFACT_PASSPHRASE}" -lt 32 ]; then echo "::error::secret ARTIFACT_PASSPHRASE is shorter than 32 characters"; exit 1; fi
           mkdir -p upload
-          for up in DEV POS; do
-            F="newdays-remote-${up}-${NEWDAYS_VERSION_NAME}-arm64.apk"
+          for F in "newdays-remote-DEV-${NEWDAYS_VERSION_NAME}-arm64.apk" "newdays-remote-POS-${NEWDAYS_VERSION_NAME}-arm64.apk" "newdays-remote-HARNESS-${NEWDAYS_VERSION_NAME}.apk"; do
             openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "out/$F" -out "upload/$F.enc" -pass env:ARTIFACT_PASSPHRASE
           done
           n="$(find upload -maxdepth 1 -name '*.apk.enc' | wc -l)"
-          [ "$n" = 2 ] || { echo "::error::expected 2 encrypted APKs (DEV, POS), found $n"; exit 1; }
+          [ "$n" = 3 ] || { echo "::error::expected 3 encrypted APKs (DEV, POS, HARNESS), found $n"; exit 1; }
           (cd upload && sha256sum ./*.apk.enc | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS)
 
-      # One artifact with both encrypted APKs (dev = stock UI, pos = Newdays Support app; same package, same dev key).
+      # One artifact with the encrypted APKs (dev = stock UI, pos = Newdays Support app, same package; the harness), dev key.
       - name: Upload encrypted APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

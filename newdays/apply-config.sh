@@ -9,6 +9,8 @@
 #    never uses `set -x`, and never prints a diff of the patched files.
 #
 # Usage (repo root):  NEWDAYS_RENDEZVOUS_HOST=... NEWDAYS_RELAY_HOST=... NEWDAYS_RS_PUB_KEY=... newdays/apply-config.sh
+# Optional: NEWDAYS_OWN_CERT_SHA256 (64 hex): the signing-certificate pin baked as BuildConfig.OWN_CERT_SHA256 (wave
+# 5.9, spec s4.6/s5). Empty or unset = an empty pin: every issue hand-off then fails closed (reports stay pending).
 # Writes the version to $GITHUB_ENV (NEWDAYS_VERSION_CODE, NEWDAYS_VERSION_NAME) when set, and prints it.
 set -euo pipefail
 set +x
@@ -348,13 +350,25 @@ for f in ("src/newdays.rs",
           _KR + "input/InjectQueue.kt", _KR + "input/InjectOutcome.kt",
           _KR + "input/NewdaysInput.kt", "flutter/android/app/src/dev/AndroidManifest.xml",
           "flutter/lib/newdays/support_app.dart", "flutter/lib/newdays/support_screen.dart",
-          "flutter/lib/newdays/theme.dart",
+          "flutter/lib/newdays/theme.dart", "flutter/lib/newdays/report_api.dart", "flutter/lib/newdays/report_screen.dart",
+          _KR + "report/ReportText.kt", _KR + "report/IssueContract.kt", _KR + "report/IssueBridge.kt",
+          _KR + "report/AndroidProviderAccess.kt", _KR + "report/PendingReports.kt", _KR + "report/ReportSender.kt",
+          _KR + "report/RetryTriggers.kt", _KR + "report/NewdaysReports.kt", _KR + "report/ReportChannel.kt",
+          "newdays/harness/settings.gradle", "newdays/harness/build.gradle", "newdays/harness/app/build.gradle",
+          "newdays/harness/app/src/main/AndroidManifest.xml",
           "flutter/assets/newdays_logo.svg", "flutter/assets/LEGAL.txt"):
     if not os.path.isfile(f):
         fail("Newdays file missing: " + f)
 
 # Gradle: product flavors dev/pos (same applicationId; SUNMI grants are per package), BuildConfig.NEWDAYS_POS (AGP 8
 # generates BuildConfig only when asked), JUnit for the JVM tests in app/src/test.
+# Wave 5.9: the issue hand-off target per flavor and the certificate pin (BuildConfig.OWN_CERT_SHA256, s4.6). The pin
+# is a public certificate fingerprint (CI passes the dev certificate's; see the workflow), never a secret.
+UPDATER_AUTHORITY, UPDATER_PACKAGE = "ca.newdays.fleet.updater.issues", "ca.newdays.fleet.updater"
+HARNESS_AUTHORITY, HARNESS_PACKAGE = "ca.newdays.fleet.remote.harness.issues", "ca.newdays.fleet.remote.harness"
+OWN_CERT = os.environ.get("NEWDAYS_OWN_CERT_SHA256", "").strip().lower()
+if OWN_CERT and not re.fullmatch(r"[0-9a-f]{64}", OWN_CERT):
+    fail("NEWDAYS_OWN_CERT_SHA256 must be empty or 64 hex digits (a certificate SHA-256)")
 GRADLE = "flutter/android/app/build.gradle"
 block(GRADLE, '    namespace "com.carriez.flutter_hbb"', [
     '    // NEWDAYS: flavors begin (spec PHASE5 s4.2): dev = stock UI, pos = Newdays Support app; one applicationId.',
@@ -363,7 +377,14 @@ block(GRADLE, '    namespace "com.carriez.flutter_hbb"', [
     '    productFlavors {',
     '        dev { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "false" }',
     '        pos { dimension "newdays"; buildConfigField "boolean", "NEWDAYS_POS", "true" }',
+    # Wave 5.9 (spec s4.6, PHASE4 s6.5): who receives an issue report. pos: fixed to the updater; dev: the test
+    # harness app (newdays/harness). The pin is baked for the build being made (both CI APKs are dev-signed).
+    '        dev { buildConfigField "String", "ISSUE_AUTHORITY", \'"%s"\'; buildConfigField "String", "ISSUE_PACKAGE", \'"%s"\' }'
+    % (HARNESS_AUTHORITY, HARNESS_PACKAGE),
+    '        pos { buildConfigField "String", "ISSUE_AUTHORITY", \'"%s"\'; buildConfigField "String", "ISSUE_PACKAGE", \'"%s"\' }'
+    % (UPDATER_AUTHORITY, UPDATER_PACKAGE),
     '    }',
+    '    defaultConfig { buildConfigField "String", "OWN_CERT_SHA256", \'"%s"\' }' % OWN_CERT,
     '    // NEWDAYS: flavors end',
 ], "flavors")
 hook(GRADLE, '    implementation "rustls:rustls-platform-verifier:0.1.1"',
@@ -478,6 +499,25 @@ replace_line(MS, '                    InputService.ctx?.onMouseInput(mask, x, y)
 replace_line(MS, '        InputService.ctx?.onKeyEvent(input)',
              '        if (!ca.newdays.remote.input.NewdaysInput.key(this, input)) InputService.ctx?.onKeyEvent(input) // NEWDAYS: input-key (INJECT_EVENTS, else stock)')
 
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 5.9: "Report an issue" (spec PHASE5 s14.4, s4.6; the code is ca.newdays.remote.report and flutter/lib/newdays).
+# Both flavors: pending reports are retried at service start and every 15 min while the service runs (MainService),
+# and the Flutter report screen reaches the Kotlin ReportText / sender through its own platform channel (MainActivity).
+hook(MS, '        createForegroundNotification()',
+     '        ca.newdays.remote.report.NewdaysReports.onServiceStart(this) // NEWDAYS: report-service-start (retry pending reports now and every 15 min)')
+# Chained after the capture-release hook (its own anchor, super.onDestroy(), already carries that hook).
+hook(MS, '        ca.newdays.remote.capture.NewdaysCapture.release() // NEWDAYS: capture-release (free the mirror with the service)',
+     '        ca.newdays.remote.report.NewdaysReports.onServiceStop() // NEWDAYS: report-service-stop (stop the 15-min retry timer)')
+hook(MA, '        super.configureFlutterEngine(flutterEngine)',
+     '        ca.newdays.remote.report.ReportChannel.register(this, flutterEngine.dartExecutor.binaryMessenger) // NEWDAYS: report-channel (ReportText, send, retry)')
+# dev (stock UI): the report screen is reached from a link under the Share screen's licence notice, so the hand-off
+# can be tested with the harness (checklist row 26a: dev + harness). pos never builds the Share screen.
+hook(SERVER_PAGE, NOTICE_IMPORT,
+     "import '../../newdays/report_screen.dart' show ReportScreen; // NEWDAYS: dev-report-import (wave 5.9)")
+hook(SERVER_PAGE, NOTICE,
+     "                        TextButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => "
+     "const ReportScreen())), child: const Text('Report an issue')), // NEWDAYS: dev-report-entry (wave 5.9, row 26a)")
+
 # Self-check: every hook, block and replaced line is present exactly once.
 for path, line in HOOKS + REPLACED:
     if _read(path).replace("\r\n", "\n").count(line + "\n") != 1:
@@ -536,7 +576,8 @@ print("server config applied (3 values set, locked: %s; local: %s; built-in: %s;
       "proxy setter off; Android: Share screen only (no Settings/Connect/Chat tab, no tab bar), licence notice)"
       % (", ".join(k for k, _ in LOCKED), ", ".join(k for k, _ in LOCAL_LOCKED), ", ".join(k for k, _ in BUILTIN),
          ", ".join(k for k, _ in HARD)))
-print("wave 5.2/5.5 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, zero "
-      "prompts, headless start, minimal notification, native chat window; both: SUNMI mirror capture and injected "
-      "input when granted)" % (len(HOOKS), len(REPLACED), len(BLOCKS)))
+print("wave 5.2/5.5/5.9 applied: flavors dev/pos, %d hooks, %d replaced lines, %d blocks (pos: Newdays Support app, "
+      "zero prompts, headless start, minimal notification, native chat window; both: SUNMI mirror capture and injected "
+      "input when granted, Report an issue; certificate pin %s)"
+      % (len(HOOKS), len(REPLACED), len(BLOCKS), "set" if OWN_CERT else "EMPTY (hand-off fails closed)"))
 PY

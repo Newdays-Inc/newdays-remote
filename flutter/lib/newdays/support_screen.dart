@@ -5,6 +5,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import 'report_api.dart';
+import 'report_screen.dart';
 import 'theme.dart';
 
 /// Logo asset. PLACEHOLDER until the owner supplies the final file (spec s14.3, open question 1): today it is the
@@ -20,11 +22,48 @@ const String kReportIssueLabel = 'Report an issue';
 const String kSourceNotice =
     'Based on RustDesk, AGPL-3.0, source: github.com/Newdays-Inc/newdays-remote';
 
-class SupportScreen extends StatelessWidget {
-  const SupportScreen({super.key, this.onReportIssue});
+class SupportScreen extends StatefulWidget {
+  const SupportScreen({super.key, this.onReportIssue, this.api});
 
-  /// Opens the report screen. Wave 5.9 wires it; until then the button does nothing.
+  /// Replaces the default action (open the report screen, spec s14.4); tests only.
   final VoidCallback? onReportIssue;
+
+  /// Null = the platform channel (ChannelReportApi).
+  final ReportApi? api;
+
+  @override
+  State<SupportScreen> createState() => _SupportScreenState();
+}
+
+/// Opening this screen retries pending reports (s14.4 "Pending hand-offs"): when it is first shown and whenever the
+/// app comes back to the front.
+class _SupportScreenState extends State<SupportScreen>
+    with WidgetsBindingObserver {
+  late final ReportApi _api = widget.api ?? const ChannelReportApi();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _api.retryPending();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _api.retryPending();
+  }
+
+  void _openReport() {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => ReportScreen(api: _api)));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,7 +109,7 @@ class SupportScreen extends StatelessWidget {
                           ),
                           const SizedBox(height: 32),
                           ReportIssueButton(
-                            onPressed: onReportIssue ?? _reportIssueTodo,
+                            onPressed: widget.onReportIssue ?? _openReport,
                           ),
                         ],
                       ),
@@ -94,14 +133,18 @@ class SupportScreen extends StatelessWidget {
   }
 }
 
-// TODO(wave 5.9): open the report screen (spec s14.4). Inert until then.
-void _reportIssueTodo() {}
-
 /// The one primary button: sun fill, ink bold text, at least 56 x 280 dp, rounded; sun-deep when pressed or focused.
+/// Also the report screen's Send and Done (s14.4: "Send (primary)"); faded while disabled.
 class ReportIssueButton extends StatelessWidget {
-  const ReportIssueButton({super.key, required this.onPressed});
+  const ReportIssueButton({
+    super.key,
+    required this.onPressed,
+    this.label = kReportIssueLabel,
+  });
 
-  final VoidCallback onPressed;
+  /// Null = disabled (Send while the message is empty after cleaning).
+  final VoidCallback? onPressed;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -116,14 +159,19 @@ class ReportIssueButton extends StatelessWidget {
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
-        foregroundColor: const WidgetStatePropertyAll(NewdaysColors.ink),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.disabled)
+              ? NewdaysColors.inkSoft
+              : NewdaysColors.ink,
+        ),
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         backgroundColor: WidgetStateProperty.resolveWith(
-          (states) =>
-              states.contains(WidgetState.pressed) ||
-                  states.contains(WidgetState.focused)
-              ? NewdaysColors.sunDeep
-              : NewdaysColors.sun,
+          (states) => states.contains(WidgetState.disabled)
+              ? NewdaysColors.sun.withAlpha(0x59)
+              : states.contains(WidgetState.pressed) ||
+                      states.contains(WidgetState.focused)
+                  ? NewdaysColors.sunDeep
+                  : NewdaysColors.sun,
         ),
         side: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused)
@@ -134,7 +182,7 @@ class ReportIssueButton extends StatelessWidget {
           TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
       ),
-      child: const Text(kReportIssueLabel),
+      child: Text(label),
     );
   }
 }

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NEWDAYS: dev test harness (spec PHASE5 s4.6, wave 5.9). Licence: AGPL-3.0, as the rest of this repository.
+     FakeIssueProvider stands in for the updater's IssueProvider (PHASE4 s6.5) for the dev build of the Newdays Support
+     app, whose ISSUE_AUTHORITY / ISSUE_PACKAGE point here. Same signature permission as the updater, declared here too
+     (install order does not matter; both apps carry the dev key). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <permission
+        android:name="ca.newdays.fleet.permission.SUBMIT_ISSUE"
+        android:protectionLevel="signature" />
+
+    <application
+        android:allowBackup="false"
+        android:label="Newdays harness">
+
+        <activity
+            android:name=".HarnessActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <provider
+            android:name=".FakeIssueProvider"
+            android:authorities="ca.newdays.fleet.remote.harness.issues"
+            android:exported="true"
+            android:permission="ca.newdays.fleet.permission.SUBMIT_ISSUE" />
+    </application>
+
+</manifest>
