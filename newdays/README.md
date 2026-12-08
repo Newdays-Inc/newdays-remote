@@ -107,8 +107,8 @@ One `librustdesk.so`, one package id (`ca.newdays.fleet.remote`), one dev key, t
   `newdays/MODIFICATIONS.md`.
 * **The password in pos** (since wave 5.3): pos generates its own permanent password at the first service start and
   hands it only to the updater (or, on dev, the test harness) through the ControlProvider (below). There is still no
-  password screen. To connect to a pos test device, read the password with the harness on a dev build, or install
-  dev first and use the harness there (same package and key: the stored password stays when pos is installed over it).
+  password screen. **To test pos:** install dev, read the password with the harness, then install pos over it (same
+  package and key: the stored password stays).
 * Branding: `newdays/config/branding.env` (app name, colours; the Dart and Kotlin colours are checked against it).
   The logo (`flutter/assets/newdays_logo.svg`, the website footer logo with the wordmark outlined to paths, Plus
   Jakarta Sans, SIL OFL 1.1) and the launcher icon (`newdays/gen_icons.py`) are placeholders: replace the files, keep
@@ -215,12 +215,13 @@ Both flavors (spec PHASE5 s4.3-s4.5; the updater's side is PHASE4 s6.1-s6.4).
   AES-256-GCM under a non-exportable Android Keystore key (`KeystoreSecretBox`; the associated data binds each value to
   its role and rotationId; atomic write; `allowBackup=false`), then set as RustDesk's permanent password through JNI
   (`NewdaysNative.setPermanentPassword` -> the same core call as the Share screen; RustDesk keeps only a salted hash).
-  At every service start the core is set again only if its hash differs (so on **dev** a password typed on the Share
+  At every service start, and before `getPassword`/`getStatus` answer, the core is set again only if its hash differs (so on **dev** a password typed on the Share
   screen is replaced by ours at the next service start). If the Keystore key is lost (app data cleared) or the file is
   unusable, it is moved to `.bad` and a new password is generated at the next start; the updater reports it.
 * **Rotation without lockout**: `prepareRotation` stores a pending password (not active); `commitRotation` makes it
   active and keeps the previous one accepted; `finishRotation` ends that, at the latest **24 h after the commit**.
-  The check at login is in Rust: `src/server/connection.rs` `validate_password` (hook `rotation-grace`) asks
+  Rust keeps only the previous password's salted hash (h1, as RustDesk stores its own), checked with the stock
+  `verify_h1`. The check at login: `src/server/connection.rs` `validate_password` (hook `rotation-grace`) asks
   `src/newdays.rs`, whose rule is `newdays/auth` (std only, `cargo test` in CI; `src/newdays.rs` includes the same file
   with `#[path]`, so the root `Cargo.toml`/`Cargo.lock` are unchanged). The app installs the previous password again
   at each service start (the Rust state is per process).

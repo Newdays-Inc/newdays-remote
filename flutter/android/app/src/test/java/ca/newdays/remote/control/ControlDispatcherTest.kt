@@ -8,6 +8,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ControlDispatcherTest {
     private val store = FakeStore()
@@ -60,6 +64,7 @@ class ControlDispatcherTest {
 
     @Test
     fun `methods without an argument ignore any arg`() {
+        core.ready = false
         assertTrue(d.dispatch(C.GET_STATUS, "whatever").ok)
         assertTrue(d.dispatch(C.ENSURE_RUNNING, "x y").ok)
         assertEquals(1, ensureCalls)
@@ -93,6 +98,7 @@ class ControlDispatcherTest {
 
     @Test
     fun `getStatus before anything has null rotation fields (keys present)`() {
+        core.ready = false
         val m = d.dispatch(C.GET_STATUS, null).toMap()
         assertTrue(m.containsKey(C.KEY_ROTATION_ID))
         assertNull(m[C.KEY_ROTATION_ID])
@@ -187,5 +193,68 @@ class ControlDispatcherTest {
         assertEquals(C.OVERLAY_NONE, StatusPolicy.overlay(pos = true, canDrawOverlays = false, accessibilityConnected = true))
         assertEquals(C.OVERLAY_ACCESSIBILITY, StatusPolicy.overlay(pos = false, canDrawOverlays = false, accessibilityConnected = true))
         assertEquals(C.OVERLAY_NONE, StatusPolicy.overlay(pos = false, canDrawOverlays = false, accessibilityConnected = false))
+    }
+
+    // ---- 5 s budget (ControlCalls) and the Bundle types (ReplyTypes)
+
+    @Test
+    fun `a call queued behind a slow one is busy and never runs afterwards`() {
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val slowDone = CountDownLatch(1)
+            val queuedRan = AtomicBoolean(false)
+            // the slow call occupies the worker (its own caller already got busy and moved on)
+            assertEquals(C.ERR_BUSY, ControlCalls.run(executor, 500) {
+                started.countDown(); release.await(); slowDone.countDown(); Reply.ok()
+            }.error)
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            val r = ControlCalls.run(executor, 100) { queuedRan.set(true); Reply.ok() }
+            assertEquals(C.ERR_BUSY, r.error)
+            release.countDown()
+            assertTrue(slowDone.await(2, TimeUnit.SECONDS)) // the running call finishes
+            executor.submit {}.get(2, TimeUnit.SECONDS) // drain the queue
+            assertFalse(queuedRan.get())
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a call within the budget returns its reply`() {
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            assertEquals(C.ERR_NO_PENDING, ControlCalls.run(executor, 2_000) { Reply.error(C.ERR_NO_PENDING) }.error)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `every reply value maps to a Bundle type, with the types the updater reads`() {
+        controller.onCoreReady()
+        val replies = listOf(
+            d.dispatch(C.GET_STATUS, null), d.dispatch(C.GET_PASSWORD, null), d.dispatch(C.ENSURE_RUNNING, null),
+            d.dispatch(C.PREPARE_ROTATION, "r1"), d.dispatch(C.COMMIT_ROTATION, "r1"), d.dispatch(C.FINISH_ROTATION, "r1"),
+            d.dispatch(C.ABORT_ROTATION, "r1"), d.dispatch(C.COMMIT_ROTATION, "r2"), d.dispatch("nope", null),
+        )
+        val kinds = HashMap<String, ReplyTypes.Kind>()
+        for (r in replies) for ((k, v) in r.toMap()) {
+            val kind = ReplyTypes.kindOf(v)
+            assertTrue("$k has no Bundle type", kind != null)
+            if (v != null) kinds[k] = kind!!
+        }
+        assertEquals(ReplyTypes.Kind.INT, kinds[C.KEY_API_VERSION])
+        assertEquals(ReplyTypes.Kind.BOOLEAN, kinds[C.KEY_OK])
+        assertEquals(ReplyTypes.Kind.STRING, kinds[C.KEY_ERROR])
+        assertEquals(ReplyTypes.Kind.STRING, kinds[C.KEY_PASSWORD])
+        assertEquals(ReplyTypes.Kind.LONG, kinds[C.KEY_COMMITTED_AT_MS])
+        assertEquals(ReplyTypes.Kind.INT, kinds[C.KEY_SESSIONS])
+        assertEquals(ReplyTypes.Kind.LONG, kinds[C.KEY_VERSION_CODE])
+        assertEquals(ReplyTypes.Kind.BOOLEAN, kinds[C.KEY_SERVER_RUNNING])
+        assertEquals(ReplyTypes.Kind.NULL, ReplyTypes.kindOf(null))
+        assertNull(ReplyTypes.kindOf(1.5))
+        assertNull(ReplyTypes.kindOf(listOf("x")))
     }
 }

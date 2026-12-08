@@ -31,6 +31,7 @@ interface CoreAccess {
 
     fun setPassword(password: String): Boolean
 
+    /** Accept [previous] too until [clearGrace] or the cap. The core keeps only its salted hash (s4.4). */
     fun setGrace(previous: String, committedAtMs: Long): Boolean
 
     fun clearGrace()
@@ -66,6 +67,9 @@ class PasswordController(
     private val nowMs: () -> Long,
     private val log: (String) -> Unit,
 ) {
+    /** The core was brought in line with the store (password and grace) in this process; the Rust state is per process. */
+    private var synced = false
+
     /**
      * MainService start (after FFI.startServer): the first-run password (s4.3), the core set to the active password
      * when it holds another one (or none), and the grace of a committed rotation installed again (the Rust state does
@@ -73,6 +77,23 @@ class PasswordController(
      */
     @Synchronized
     fun onCoreReady() {
+        sync()
+    }
+
+    /**
+     * The idempotent apply step of [onCoreReady], also run before getStatus / getPassword answer when this process has
+     * not synced yet (the core became ready after the service start) or the core no longer holds the active password
+     * (changed underneath, e.g. from the dev Share screen). One JNI hash check per call otherwise.
+     */
+    private fun syncIfNeeded() {
+        if (!core.ready()) return
+        val s = store.load() ?: return
+        val active = s.active
+        if (synced && active != null && s.activeApplied && core.matches(active)) return
+        sync()
+    }
+
+    private fun sync() {
         if (!core.ready()) return
         var state = loadExpired() ?: run {
             log("control: store unavailable at service start")
@@ -97,16 +118,20 @@ class PasswordController(
             if (!store.save(state)) log("control: applied flag not stored")
         }
         val r = state.rotation
+        var graceOk = true
         if (r is Rotation.Committed && r.previous != null) {
-            if (!core.setGrace(r.previous, r.committedAtMs)) log("control: grace for ${r.id} not installed")
+            graceOk = core.setGrace(r.previous, r.committedAtMs)
+            if (!graceOk) log("control: grace for ${r.id} not installed")
         } else {
             core.clearGrace()
         }
+        synced = applied && graceOk
     }
 
     /** getStatus' password fields, or null when the store is unavailable now (`busy`). */
     @Synchronized
     fun status(): PasswordStatus? {
+        syncIfNeeded()
         val s = loadExpired() ?: return null
         return PasswordStatus(s.passwordReady, s.rotation?.id, s.rotation?.phase)
     }
@@ -114,6 +139,7 @@ class PasswordController(
     /** getPassword: the ACTIVE password, `not_ready` before the first run finished (or while the store is unavailable). */
     @Synchronized
     fun getPassword(): Reply {
+        syncIfNeeded()
         val s = loadExpired() ?: return Reply.error(C.ERR_NOT_READY)
         val active = s.active
         if (active == null || !s.activeApplied) return Reply.error(C.ERR_NOT_READY)
@@ -167,6 +193,13 @@ class PasswordController(
         if (!(core.matches(pending) || core.setPassword(pending))) {
             core.clearGrace()
             log("control: commit $id: core refused the password")
+            return Reply.error(C.ERR_APPLY_FAILED)
+        }
+        // Installed again now that the new password is set: the core hashes P1 with the salt in use after the change.
+        if (previous != null && !core.setGrace(previous, now)) {
+            val restored = core.setPassword(previous)
+            core.clearGrace()
+            log("control: commit $id: grace not installed after the switch, undone (restored=$restored)")
             return Reply.error(C.ERR_APPLY_FAILED)
         }
         val committed = ControlState(active = pending, activeApplied = true, rotation = Rotation.Committed(id, previous, now))

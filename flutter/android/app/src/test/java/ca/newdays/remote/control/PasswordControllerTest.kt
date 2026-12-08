@@ -36,6 +36,7 @@ class PasswordControllerTest {
 
     @Test
     fun `before the first run getPassword is not_ready and status says not ready`() {
+        core.ready = false
         assertError(C.ERR_NOT_READY, c.getPassword())
         val s = c.status()!!
         assertFalse(s.passwordReady)
@@ -61,6 +62,47 @@ class PasswordControllerTest {
         assertNull(store.state.active)
         assertEquals(0, core.sets)
         assertError(C.ERR_NOT_READY, c.getPassword())
+    }
+
+    @Test
+    fun `core ready only after the service start - getPassword runs the first run then`() {
+        core.ready = false
+        c.onCoreReady()
+        assertError(C.ERR_NOT_READY, c.getPassword())
+        core.ready = true
+        assertEquals(p1, c.getPassword().password())
+        assertEquals(p1, core.password)
+        assertTrue(c.status()!!.passwordReady)
+    }
+
+    @Test
+    fun `core password changed underneath - getPassword and getStatus set ours again first`() {
+        firstRun()
+        core.password = "typed on the Share screen"
+        assertEquals(p1, c.getPassword().password())
+        assertEquals(p1, core.password)
+        core.password = "again"
+        assertTrue(c.status()!!.passwordReady)
+        assertEquals(p1, core.password)
+    }
+
+    @Test
+    fun `core refuses after a change underneath - not_ready, never a password the core does not hold`() {
+        firstRun()
+        core.password = "other"
+        core.refuseSet = true
+        assertError(C.ERR_NOT_READY, c.getPassword())
+        assertFalse(c.status()!!.passwordReady)
+        core.refuseSet = false
+        assertEquals(p1, c.getPassword().password())
+    }
+
+    @Test
+    fun `in sync - getPassword does not set the core again`() {
+        firstRun()
+        val sets = core.sets
+        repeat(3) { c.getPassword(); c.status() }
+        assertEquals(sets, core.sets)
     }
 
     @Test
@@ -251,6 +293,39 @@ class PasswordControllerTest {
     }
 
     @Test
+    fun `commit re-installs the grace after the switch (salt in use after the change)`() {
+        firstRun()
+        c.prepare("r1")
+        val before = core.graceCalls
+        assertOk(c.commit("r1"))
+        assertEquals(before + 2, core.graceCalls)
+        assertEquals(p1 to now, core.grace)
+    }
+
+    @Test
+    fun `grace refused after the switch - undone, P1 back, apply_failed, stays prepared`() {
+        firstRun()
+        c.prepare("r1")
+        core.failGraceCall = core.graceCalls + 2
+        assertError(C.ERR_APPLY_FAILED, c.commit("r1"))
+        assertEquals(p1, core.password)
+        assertNull(core.grace)
+        assertEquals(C.PHASE_PREPARED, c.status()!!.rotationPhase)
+    }
+
+    @Test
+    fun `commit with no active password yet (prepared before the first run) - no grace, pending becomes active`() {
+        core.ready = false
+        val pending = c.prepare("r1").password()
+        core.ready = true
+        assertOk(c.commit("r1"))
+        assertEquals(pending, core.password)
+        assertNull(core.grace)
+        assertNull((store.state.rotation as Rotation.Committed).previous)
+        assertEquals(pending, c.getPassword().password())
+    }
+
+    @Test
     fun `commit that cannot be stored is undone - apply_failed, core back to P1, no grace`() {
         firstRun()
         c.prepare("r1")
@@ -371,6 +446,37 @@ class PasswordControllerTest {
         c.onCoreReady()
         assertEquals(p1 to at, core.grace)
         assertEquals(p2, core.password)
+    }
+
+    @Test
+    fun `new process, core ready only later - getStatus re-installs the grace`() {
+        firstRun()
+        c.prepare("r1")
+        val at = c.commit("r1").fields[C.KEY_COMMITTED_AT_MS] as Long
+        core.grace = null
+        core.ready = false
+        val fresh = PasswordController(store, core, { gen.next() }, { now }, { logs += it })
+        fresh.onCoreReady()
+        assertNull(core.grace)
+        core.ready = true
+        assertEquals(C.PHASE_COMMITTED, fresh.status()!!.rotationPhase)
+        assertEquals(p1 to at, core.grace)
+    }
+
+    @Test
+    fun `grace refused at service start - retried at the next getStatus`() {
+        firstRun()
+        c.prepare("r1")
+        val at = c.commit("r1").fields[C.KEY_COMMITTED_AT_MS] as Long
+        core.grace = null
+        core.refuseGrace = true
+        val fresh = PasswordController(store, core, { gen.next() }, { now }, { logs += it })
+        fresh.onCoreReady()
+        assertNull(core.grace)
+        assertTrue(logs.any { it.contains("grace for r1 not installed") })
+        core.refuseGrace = false
+        fresh.status()
+        assertEquals(p1 to at, core.grace)
     }
 
     @Test

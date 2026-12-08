@@ -18,6 +18,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.InvalidAlgorithmParameterException
+import java.security.InvalidKeyException
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 
 /** Encrypts single values. [seal] may throw (the save then fails); [open] never throws. */
 interface SecretBox {
@@ -35,6 +39,28 @@ sealed class Opened {
 
     /** Not now (a transient Keystore failure): try again later, change nothing. */
     object Unavailable : Opened()
+}
+
+/**
+ * How [KeystoreSecretBox] classifies an open (pure, JVM-tested in ControlStoreTest). Invalid = this value can never be
+ * opened, so the store is moved aside and starts empty (a new password, s4.3) instead of answering `busy` forever: a
+ * wrong-size IV or bad GCM parameters (malformed value), a bad tag (tampered, wrong key or wrong associated data), a key
+ * the Keystore refuses for good (InvalidKeyException, including KeyPermanentlyInvalidatedException) or cannot recover.
+ * Anything else (ProviderException from the Keystore daemon, ...) is Unavailable: retried later.
+ */
+object SealedValues {
+    const val IV_BYTES = 12
+
+    fun ivValid(iv: ByteArray): Boolean = iv.size == IV_BYTES
+
+    fun classify(e: Throwable): Opened = when (e) {
+        is AEADBadTagException,
+        is InvalidKeyException,
+        is InvalidAlgorithmParameterException,
+        is UnrecoverableKeyException,
+        -> Opened.Invalid
+        else -> Opened.Unavailable
+    }
 }
 
 class ControlStore(

@@ -1,8 +1,10 @@
 // NEWDAYS: the interface exposed to the updater (spec PHASE5 s4.5, binding for PHASE4 s6.1; wave 5.3). An exported
 // ContentProvider used only through ContentResolver.call(), authority ca.newdays.fleet.remote.control, protected by the
 // signature permission ca.newdays.fleet.permission.REMOTE_CONTROL (declared in both flavor manifests, like the
-// updater). Every call first checks its caller (ControlCallers: the permission, the package allowlist, checkSignatures
-// and the pinned certificate); a refused caller gets a SecurityException. The work runs in NewdaysControl. query,
+// updater). Android enforces that android:permission when a caller acquires the provider (ContentResolver.call goes
+// through acquireProvider), so an app without the permission never reaches call(). Every call then checks its caller
+// again (ControlCallers: the permission once more, as defence in depth, the package allowlist, checkSignatures and the
+// pinned certificate); a refused caller gets a SecurityException. The work runs in NewdaysControl. query,
 // insert, update and delete do nothing.
 // Licence: AGPL-3.0, as the rest of this repository (newdays/MODIFICATIONS.md).
 package ca.newdays.remote.control
@@ -54,13 +56,13 @@ class ControlProvider : ContentProvider() {
 
     private fun toBundle(map: Map<String, Any?>): Bundle = Bundle().apply {
         for ((k, v) in map) {
-            when (v) {
-                null -> putString(k, null)
-                is String -> putString(k, v)
-                is Boolean -> putBoolean(k, v)
-                is Int -> putInt(k, v)
-                is Long -> putLong(k, v)
-                else -> throw IllegalStateException("reply type for $k")
+            when (ReplyTypes.kindOf(v)) {
+                ReplyTypes.Kind.NULL -> putString(k, null)
+                ReplyTypes.Kind.STRING -> putString(k, v as String)
+                ReplyTypes.Kind.BOOLEAN -> putBoolean(k, v as Boolean)
+                ReplyTypes.Kind.INT -> putInt(k, v as Int)
+                ReplyTypes.Kind.LONG -> putLong(k, v as Long)
+                null -> throw IllegalStateException("reply type for $k")
             }
         }
     }

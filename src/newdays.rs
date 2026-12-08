@@ -22,7 +22,8 @@ use std::sync::Mutex;
 #[path = "../newdays/auth/src/lib.rs"]
 mod auth;
 
-/// The previous password during a committed rotation (installed by ca.newdays.remote.control through JNI).
+/// The previous password (as RustDesk's salted h1, never the plaintext) during a committed rotation (installed by
+/// ca.newdays.remote.control through JNI).
 static ROTATION_GRACE: Mutex<auth::RotationGrace> = Mutex::new(auth::RotationGrace::new());
 
 fn now_ms() -> u64 {
@@ -37,10 +38,11 @@ fn grace() -> std::sync::MutexGuard<'static, auth::RotationGrace> {
 }
 
 /// src/server/connection.rs `validate_password` (hook `rotation-grace`, applied by newdays/apply-config.sh): whether
-/// the previous password of a committed rotation is accepted. `verify` is the stock challenge check of a plaintext
-/// password (`Connection::validate_password_plain`, the client's hash over the current salt and challenge).
-pub(crate) fn rotation_grace_accepts(verify: impl FnOnce(&str) -> bool) -> bool {
-    let accepted = grace().accepts(now_ms(), verify);
+/// the previous password of a committed rotation is accepted. `salt` is the connection's salt (`self.hash.salt`);
+/// `verify` is the stock challenge check of an h1 (`Connection::verify_h1`, the client's hash over h1 and the
+/// challenge), so the stored h1 is checked exactly like RustDesk checks its own stored password.
+pub(crate) fn rotation_grace_accepts(salt: &str, verify: impl FnOnce(&[u8]) -> bool) -> bool {
+    let accepted = grace().accepts(now_ms(), salt, verify);
     if accepted {
         log::info!("newdays: login accepted with the previous password (rotation grace)");
     }
@@ -51,7 +53,8 @@ pub(crate) fn rotation_grace_accepts(verify: impl FnOnce(&str) -> bool) -> bool 
 /// CONFIG is loaded from APP_DIR on first access and cached for the process, so an earlier access would use the
 /// wrong file.
 fn core_ready() -> bool {
-    !config::APP_DIR.read().unwrap().is_empty()
+    // Poison-tolerant: a panic elsewhere while holding the lock must not abort the JNI caller.
+    !config::APP_DIR.read().unwrap_or_else(|e| e.into_inner()).is_empty()
 }
 
 fn jbool(b: bool) -> jboolean {
@@ -117,12 +120,18 @@ pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_permanentPass
     let Some(stored) = config::decode_permanent_password_h1_from_storage(&storage) else {
         return JNI_FALSE;
     };
-    let h1 = config::compute_permanent_password_h1(&password, &salt);
-    jbool(auth::constant_time_eq(&stored[..], &h1[..]))
+    let mut password = password;
+    let mut h1 = config::compute_permanent_password_h1(&password, &salt);
+    auth::wipe_string(&mut password);
+    let same = auth::constant_time_eq(&stored[..], &h1[..]);
+    auth::wipe_bytes(&mut h1);
+    jbool(same)
 }
 
 /// ca.newdays.remote.NewdaysNative.setRotationGrace(previous, committedAtMs): accept `previous` as well until
-/// clearRotationGrace or 24 h after `committedAtMs` (wall clock, ms). False when refused (empty, or the cap passed).
+/// clearRotationGrace or 24 h after `committedAtMs` (wall clock, ms). Only its h1 over the effective permanent-password
+/// salt (the one connections use) is kept (s4.4); the plaintext copy made here is zeroed. False when refused (empty,
+/// core not ready, no salt, or the cap passed).
 #[no_mangle]
 pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_setRotationGrace(
     env: JNIEnv,
@@ -131,15 +140,21 @@ pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_setRotationGr
     committed_at_ms: jlong,
 ) -> jboolean {
     let mut env = env;
-    let previous: String = match env.get_string(&previous) {
+    let mut previous: String = match env.get_string(&previous) {
         Ok(p) => p.into(),
         Err(_) => return JNI_FALSE,
     };
-    if committed_at_ms < 0 {
+    if previous.is_empty() || committed_at_ms < 0 || !core_ready() {
+        auth::wipe_string(&mut previous);
         grace().clear();
         return JNI_FALSE;
     }
-    let result = grace().set(&previous, committed_at_ms as u64, now_ms());
+    let salt = config::Config::get_effective_permanent_password_salt();
+    let mut h1 = config::compute_permanent_password_h1(&previous, &salt);
+    auth::wipe_string(&mut previous);
+    // `set` keeps a copy (zeroed when dropped) and zeroes its argument; this local copy is zeroed here.
+    let result = grace().set(h1, &salt, committed_at_ms as u64, now_ms());
+    auth::wipe_bytes(&mut h1);
     log::info!("newdays: rotation grace installed: {}", result.is_ok());
     jbool(result.is_ok())
 }
@@ -161,7 +176,7 @@ pub unsafe extern "system" fn Java_ca_newdays_remote_NewdaysNative_sessionCount(
     _env: JNIEnv,
     _this: JObject,
 ) -> jint {
-    crate::server::AUTHED_CONNS.lock().unwrap().len() as jint
+    crate::server::AUTHED_CONNS.lock().unwrap_or_else(|e| e.into_inner()).len() as jint
 }
 
 /// JSON payload of the `newdays_chat` event, parsed by ca.newdays.remote.PosEvents (shape tested in PosEventsTest;

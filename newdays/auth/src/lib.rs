@@ -4,13 +4,13 @@
 // RustDesk has one permanent password. During a rotation the device must keep accepting the PREVIOUS password from
 // `commitRotation` until `finishRotation`, and at most 24 hours after the commit (owner decision Q4). The Android app
 // (ca.newdays.remote.control) owns the persisted rotation state and installs the previous password here at commit and
-// at every service start; src/server/connection.rs `validate_password` asks [RotationGrace::accepts] (one
+// at every service start, as its HASH only (h1 = SHA256(password || salt), what RustDesk itself stores; s4.4); src/server/connection.rs `validate_password` asks [RotationGrace::accepts] (one
 // `// NEWDAYS: rotation-grace` line applied by newdays/apply-config.sh) after the stock checks failed.
 //
 // This file is compiled twice: as the crate `newdays_auth` for `cargo test` (std only, no dependency) and as the
 // module `crate::newdays::auth` of librustdesk.so (`#[path]` in src/newdays.rs). Keep it free of crate-level
-// attributes and dependencies. The password is never logged, printed or formatted (Debug shows only whether a grace
-// is active).
+// attributes and dependencies. No plaintext is kept; h1 is never logged, printed or formatted (Debug shows only
+// whether a grace is active) and is zeroed when dropped.
 
 /// Safety cap: the previous password is refused 24 h after the commit, even without `finishRotation` (Q4).
 /// Mirrored by `ca.newdays.remote.control.RotationRules.GRACE_CAP_MS` (a JUnit test reads this line).
@@ -46,37 +46,47 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Length of RustDesk's h1 = SHA256(password || salt) (`hbb_common::config::PERMANENT_PASSWORD_H1_LEN`).
+pub const H1_LEN: usize = 32;
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum GraceError {
-    /// The previous password is empty (nothing to accept).
-    EmptyPassword,
+    /// No salt: the core has no usable permanent password storage (nothing could be checked).
+    EmptySalt,
     /// The commit is already past the cap: nothing is installed.
     Expired,
 }
 
+/// The previous password as RustDesk's h1 (never the plaintext, s4.4), the salt it was computed with, the commit time.
 struct Previous {
-    password: String,
+    h1: [u8; H1_LEN],
+    salt: String,
     committed_at_ms: u64,
 }
 
 impl Drop for Previous {
     fn drop(&mut self) {
-        wipe(&mut self.password);
+        wipe_bytes(&mut self.h1);
     }
 }
 
-/// Overwrite the bytes before the memory is freed (zero bytes stay valid UTF-8).
-fn wipe(s: &mut String) {
-    // SAFETY: every byte becomes 0, which is valid UTF-8; the String is cleared right after.
-    let bytes = unsafe { s.as_mut_vec() };
+/// Overwrite secret bytes before the memory is freed.
+pub fn wipe_bytes(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
-        *b = 0;
+        // SAFETY: a valid, aligned &mut u8; volatile so the store is not optimised away before the free.
+        unsafe { std::ptr::write_volatile(b, 0) };
     }
-    std::hint::black_box(&bytes);
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Overwrite a String's bytes, then clear it (zero bytes stay valid UTF-8). Used on JNI-side plaintext copies.
+pub fn wipe_string(s: &mut String) {
+    // SAFETY: every byte becomes 0, which is valid UTF-8; the String is cleared right after.
+    wipe_bytes(unsafe { s.as_mut_vec() });
     s.clear();
 }
 
-/// The previous password of the committed rotation, if any, and its commit time.
+/// The previous password of the committed rotation (as h1), if any, and its commit time.
 pub struct RotationGrace {
     previous: Option<Previous>,
 }
@@ -98,18 +108,21 @@ impl RotationGrace {
         Self { previous: None }
     }
 
-    /// Install (or replace) the previous password of a rotation committed at `committed_at_ms`.
-    /// Refused (and any older grace removed) when the password is empty or the cap has passed.
-    pub fn set(&mut self, previous: &str, committed_at_ms: u64, now_ms: u64) -> Result<(), GraceError> {
+    /// Install (or replace) the previous password, as `h1` over `salt`, of a rotation committed at `committed_at_ms`.
+    /// Refused (and any older grace removed) when the salt is empty or the cap has passed.
+    pub fn set(&mut self, h1: [u8; H1_LEN], salt: &str, committed_at_ms: u64, now_ms: u64) -> Result<(), GraceError> {
+        let mut h1 = h1;
         self.clear();
-        if previous.is_empty() {
-            return Err(GraceError::EmptyPassword);
-        }
-        if grace_expired(committed_at_ms, now_ms) {
-            return Err(GraceError::Expired);
-        }
-        self.previous = Some(Previous { password: previous.to_owned(), committed_at_ms });
-        Ok(())
+        let result = if salt.is_empty() {
+            Err(GraceError::EmptySalt)
+        } else if grace_expired(committed_at_ms, now_ms) {
+            Err(GraceError::Expired)
+        } else {
+            self.previous = Some(Previous { h1, salt: salt.to_owned(), committed_at_ms });
+            Ok(())
+        };
+        wipe_bytes(&mut h1);
+        result
     }
 
     /// `finishRotation`, an aborted commit, or the cap seen by the app: the previous password is refused from now on.
@@ -131,15 +144,16 @@ impl RotationGrace {
     }
 
     /// Whether a login that the stock checks refused is accepted with the previous password: only while the grace is
-    /// active, and only if `verify` (the stock challenge check of the password) says it matches. `verify` is not
-    /// called when no grace is active.
-    pub fn accepts<F: FnOnce(&str) -> bool>(&mut self, now_ms: u64, verify: F) -> bool {
+    /// active, only when the connection's `salt` is the one h1 was computed with (else fail closed), and only if
+    /// `verify` (the stock challenge check of an h1, `Connection::verify_h1`) says it matches. `verify` is not called
+    /// otherwise.
+    pub fn accepts<F: FnOnce(&[u8]) -> bool>(&mut self, now_ms: u64, salt: &str, verify: F) -> bool {
         if !self.is_active(now_ms) {
             return false;
         }
         match &self.previous {
-            Some(p) => verify(&p.password),
-            None => false,
+            Some(p) if !salt.is_empty() && p.salt == salt => verify(&p.h1[..]),
+            _ => false,
         }
     }
 }
@@ -150,18 +164,26 @@ mod tests {
     use std::cell::Cell;
 
     const T0: u64 = 1_765_000_000_000; // a wall-clock time in 2025
+    const SALT: &str = "salt12";
+    const OLD: [u8; H1_LEN] = [7u8; H1_LEN];
+    const OTHER: [u8; H1_LEN] = [9u8; H1_LEN];
+
+    fn any(_: &[u8]) -> bool {
+        true
+    }
 
     #[test]
     fn constants_match_the_spec() {
         assert_eq!(GRACE_CAP_MS, 24 * 60 * 60 * 1000);
         assert_eq!(CLOCK_BACK_TOLERANCE_MS, 10 * 60 * 1000);
+        assert_eq!(H1_LEN, 32);
     }
 
     #[test]
     fn nothing_installed_accepts_nothing_and_never_verifies() {
         let mut g = RotationGrace::new();
         let called = Cell::new(false);
-        assert!(!g.accepts(T0, |_| {
+        assert!(!g.accepts(T0, SALT, |_| {
             called.set(true);
             true
         }));
@@ -170,74 +192,91 @@ mod tests {
     }
 
     #[test]
-    fn installed_grace_asks_verify_with_the_previous_password() {
+    fn installed_grace_asks_verify_with_the_previous_h1() {
         let mut g = RotationGrace::new();
-        g.set("OldPassword123456789", T0, T0).unwrap();
-        assert!(g.accepts(T0 + 1, |p| p == "OldPassword123456789"));
-        assert!(!g.accepts(T0 + 1, |p| p == "SomethingElse"));
+        g.set(OLD, SALT, T0, T0).unwrap();
+        assert!(g.accepts(T0 + 1, SALT, |h| h == &OLD[..]));
+        assert!(!g.accepts(T0 + 1, SALT, |h| h == &OTHER[..]));
         // verify returning false does not remove the grace
         assert!(g.is_active(T0 + 2));
     }
 
     #[test]
+    fn another_salt_fails_closed_without_verifying() {
+        let mut g = RotationGrace::new();
+        g.set(OLD, SALT, T0, T0).unwrap();
+        let called = Cell::new(false);
+        assert!(!g.accepts(T0 + 1, "salt99", |_| {
+            called.set(true);
+            true
+        }));
+        assert!(!g.accepts(T0 + 1, "", |_| {
+            called.set(true);
+            true
+        }));
+        assert!(!called.get());
+        assert!(g.accepts(T0 + 1, SALT, any));
+    }
+
+    #[test]
     fn cap_boundary_is_exactly_24_hours_after_the_commit() {
         let mut g = RotationGrace::new();
-        g.set("old", T0, T0).unwrap();
-        assert!(g.accepts(T0 + GRACE_CAP_MS - 1, |_| true));
-        assert!(!g.accepts(T0 + GRACE_CAP_MS, |_| true));
+        g.set(OLD, SALT, T0, T0).unwrap();
+        assert!(g.accepts(T0 + GRACE_CAP_MS - 1, SALT, any));
+        assert!(!g.accepts(T0 + GRACE_CAP_MS, SALT, any));
         // dropped for good: a clock going back afterwards does not revive it
-        assert!(!g.accepts(T0, |_| true));
+        assert!(!g.accepts(T0, SALT, any));
     }
 
     #[test]
     fn clock_step_back_within_tolerance_keeps_the_grace() {
         let mut g = RotationGrace::new();
-        g.set("old", T0, T0).unwrap();
-        assert!(g.accepts(T0 - CLOCK_BACK_TOLERANCE_MS, |_| true));
+        g.set(OLD, SALT, T0, T0).unwrap();
+        assert!(g.accepts(T0 - CLOCK_BACK_TOLERANCE_MS, SALT, any));
     }
 
     #[test]
     fn clock_step_back_beyond_tolerance_refuses_but_keeps_it_installed() {
         let mut g = RotationGrace::new();
-        g.set("old", T0, T0).unwrap();
-        assert!(!g.accepts(T0 - CLOCK_BACK_TOLERANCE_MS - 1, |_| true));
+        g.set(OLD, SALT, T0, T0).unwrap();
+        assert!(!g.accepts(T0 - CLOCK_BACK_TOLERANCE_MS - 1, SALT, any));
         // the clock corrects itself: accepted again (still inside the cap)
-        assert!(g.accepts(T0 + 5, |_| true));
+        assert!(g.accepts(T0 + 5, SALT, any));
     }
 
     #[test]
     fn set_refuses_an_expired_commit_and_removes_the_old_grace() {
         let mut g = RotationGrace::new();
-        g.set("old", T0, T0).unwrap();
-        assert_eq!(g.set("older", T0, T0 + GRACE_CAP_MS), Err(GraceError::Expired));
-        assert!(!g.accepts(T0 + 1, |_| true));
+        g.set(OLD, SALT, T0, T0).unwrap();
+        assert_eq!(g.set(OTHER, SALT, T0, T0 + GRACE_CAP_MS), Err(GraceError::Expired));
+        assert!(!g.accepts(T0 + 1, SALT, any));
     }
 
     #[test]
-    fn set_refuses_an_empty_password() {
+    fn set_refuses_an_empty_salt() {
         let mut g = RotationGrace::new();
-        g.set("old", T0, T0).unwrap();
-        assert_eq!(g.set("", T0, T0), Err(GraceError::EmptyPassword));
+        g.set(OLD, SALT, T0, T0).unwrap();
+        assert_eq!(g.set(OLD, "", T0, T0), Err(GraceError::EmptySalt));
         assert!(!g.is_active(T0));
     }
 
     #[test]
     fn set_replaces_the_previous_grace() {
         let mut g = RotationGrace::new();
-        g.set("first", T0, T0).unwrap();
-        g.set("second", T0 + 1000, T0 + 1000).unwrap();
-        assert!(!g.accepts(T0 + 2000, |p| p == "first"));
-        assert!(g.accepts(T0 + 2000, |p| p == "second"));
+        g.set(OLD, SALT, T0, T0).unwrap();
+        g.set(OTHER, SALT, T0 + 1000, T0 + 1000).unwrap();
+        assert!(!g.accepts(T0 + 2000, SALT, |h| h == &OLD[..]));
+        assert!(g.accepts(T0 + 2000, SALT, |h| h == &OTHER[..]));
         // the cap follows the newer commit
-        assert!(g.accepts(T0 + 1000 + GRACE_CAP_MS - 1, |_| true));
+        assert!(g.accepts(T0 + 1000 + GRACE_CAP_MS - 1, SALT, any));
     }
 
     #[test]
     fn clear_ends_the_grace_at_once() {
         let mut g = RotationGrace::new();
-        g.set("old", T0, T0).unwrap();
+        g.set(OLD, SALT, T0, T0).unwrap();
         g.clear();
-        assert!(!g.accepts(T0 + 1, |_| true));
+        assert!(!g.accepts(T0 + 1, SALT, any));
         g.clear(); // idempotent
     }
 
@@ -246,9 +285,9 @@ mod tests {
         // A service restart 23 h after the commit installs the same commit time: one hour of grace is left.
         let mut g = RotationGrace::new();
         let now = T0 + 23 * 3_600_000;
-        g.set("old", T0, now).unwrap();
-        assert!(g.accepts(now, |_| true));
-        assert!(!g.accepts(T0 + GRACE_CAP_MS, |_| true));
+        g.set(OLD, SALT, T0, now).unwrap();
+        assert!(g.accepts(now, SALT, any));
+        assert!(!g.accepts(T0 + GRACE_CAP_MS, SALT, any));
     }
 
     #[test]
@@ -265,12 +304,23 @@ mod tests {
     }
 
     #[test]
-    fn debug_never_shows_the_password() {
+    fn debug_never_shows_the_hash() {
         let mut g = RotationGrace::new();
-        g.set("SecretPw", T0, T0).unwrap();
+        g.set([0xABu8; H1_LEN], SALT, T0, T0).unwrap();
         let shown = format!("{:?}", g);
-        assert!(!shown.contains("SecretPw"));
+        assert!(!shown.contains("171")); // 0xAB
+        assert!(!shown.to_lowercase().contains("ab, ab"));
         assert!(shown.contains("installed: true"));
+    }
+
+    #[test]
+    fn wipe_helpers_zero_the_bytes() {
+        let mut b = [5u8; 8];
+        wipe_bytes(&mut b);
+        assert_eq!(b, [0u8; 8]);
+        let mut s = String::from("Secret1");
+        wipe_string(&mut s);
+        assert!(s.is_empty());
     }
 
     #[test]

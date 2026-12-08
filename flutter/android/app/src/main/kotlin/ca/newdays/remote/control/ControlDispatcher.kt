@@ -5,6 +5,9 @@
 package ca.newdays.remote.control
 
 import ca.newdays.remote.control.ControlContract as C
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** The non-password parts of getStatus (the app: NewdaysControl; fakes in tests). */
 interface StatusSource {
@@ -106,5 +109,37 @@ object StatusPolicy {
         canDrawOverlays -> C.OVERLAY_APP
         !pos && accessibilityConnected -> C.OVERLAY_ACCESSIBILITY
         else -> C.OVERLAY_NONE
+    }
+}
+
+/** The 5 s answer budget of s4.5 (JVM-tested in ControlDispatcherTest). */
+object ControlCalls {
+    /**
+     * Runs [task] on [executor] and waits at most [timeoutMs]. On timeout: `busy`, and the task is cancelled without
+     * interrupting, so a call still queued behind a slow one never runs after its caller was told `busy` (it retries);
+     * a call already running finishes (every method is idempotent). Other failures are thrown to the caller.
+     */
+    fun run(executor: ExecutorService, timeoutMs: Long, task: () -> Reply): Reply {
+        val future = executor.submit<Reply> { task() }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            future.cancel(false)
+            Reply.error(C.ERR_BUSY)
+        }
+    }
+}
+
+/** How a reply value goes into the Bundle (ControlProvider.toBundle; JVM-tested). null = not allowed in a reply. */
+object ReplyTypes {
+    enum class Kind { NULL, STRING, BOOLEAN, INT, LONG }
+
+    fun kindOf(v: Any?): Kind? = when (v) {
+        null -> Kind.NULL
+        is String -> Kind.STRING
+        is Boolean -> Kind.BOOLEAN
+        is Int -> Kind.INT
+        is Long -> Kind.LONG
+        else -> null
     }
 }

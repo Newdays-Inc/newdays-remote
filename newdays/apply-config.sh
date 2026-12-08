@@ -546,7 +546,7 @@ hook(MS, '        ca.newdays.remote.report.NewdaysReports.onServiceStop() // NEW
 # the current salt and challenge) and the stock audit value of the permanent password.
 CONN = "src/server/connection.rs"
 hook(CONN, '    fn validate_password(&mut self, allow_permanent_password: bool) -> bool {',
-     '        #[cfg(target_os = "android")] { if password::permanent_enabled() && crate::newdays::rotation_grace_accepts(|p| self.validate_password_plain(p)) { self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword); return true; } } // NEWDAYS: rotation-grace (PHASE5 s4.4: the previous password until finishRotation, at most 24 h)')
+     '        #[cfg(target_os = "android")] { if password::permanent_enabled() && crate::newdays::rotation_grace_accepts(&self.hash.salt, |h1| self.verify_h1(h1)) { self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword); return true; } } // NEWDAYS: rotation-grace (PHASE5 s4.4: the previous password, kept as its salted hash, until finishRotation, at most 24 h)')
 
 # Self-check: every hook, block and replaced line is present exactly once.
 for path, line in HOOKS + REPLACED:

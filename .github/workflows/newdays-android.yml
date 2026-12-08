@@ -320,7 +320,7 @@ jobs:
             'ca.newdays.remote.control.NewdaysControl.onServiceStop() // NEWDAYS: control-service-stop' "serverRunning not cleared when the service stops"
           # The grace hook is the first statement of validate_password, Android only, permanent passwords only.
           after src/server/connection.rs '    fn validate_password(&mut self, allow_permanent_password: bool) -> bool {' \
-            '#[cfg(target_os = "android")] { if password::permanent_enabled() && crate::newdays::rotation_grace_accepts(|p| self.validate_password_plain(p)) {' \
+            '#[cfg(target_os = "android")] { if password::permanent_enabled() && crate::newdays::rotation_grace_accepts(&self.hash.salt, |h1| self.verify_h1(h1)) {' \
             "rotation grace (previous password until finishRotation, s4.4) not hooked into validate_password"
           need src/server/connection.rs '// NEWDAYS: rotation-grace' "rotation grace hook missing or duplicated"
           need src/newdays.rs '#[path = "../newdays/auth/src/lib.rs"]' "src/newdays.rs does not include the tested grace logic (newdays/auth)"

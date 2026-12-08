@@ -23,6 +23,9 @@ class FakeCore(var ready: Boolean = true) : CoreAccess {
     var grace: Pair<String, Long>? = null
     var refuseSet = false
     var refuseGrace = false
+    /** Refuse only the n-th setGrace call (1-based). */
+    var failGraceCall: Int? = null
+    var graceCalls = 0
     var sets = 0
 
     override fun ready() = ready
@@ -35,7 +38,8 @@ class FakeCore(var ready: Boolean = true) : CoreAccess {
     }
 
     override fun setGrace(previous: String, committedAtMs: Long): Boolean {
-        if (refuseGrace) return false
+        graceCalls++
+        if (refuseGrace || graceCalls == failGraceCall) return false
         grace = previous to committedAtMs
         return true
     }

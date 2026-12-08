@@ -147,4 +147,31 @@ class ControlStoreTest {
         assertEquals(p1, failing.load()!!.active)
         assertTrue(logs.any { it.contains("IllegalStateException") })
     }
+
+    // ---- KeystoreSecretBox's classification (SealedValues)
+
+    @Test
+    fun `failures that can never heal are Invalid, the rest Unavailable`() {
+        for (e in listOf(
+            javax.crypto.AEADBadTagException(),
+            java.security.InvalidKeyException(),
+            java.security.InvalidAlgorithmParameterException(),
+            java.security.UnrecoverableKeyException(),
+            object : java.security.InvalidKeyException() {}, // KeyPermanentlyInvalidatedException is one
+        )) assertTrue(e.javaClass.name, SealedValues.classify(e) === Opened.Invalid)
+        for (e in listOf(
+            java.security.ProviderException(),
+            java.security.KeyStoreException(),
+            java.security.GeneralSecurityException(),
+            IllegalStateException(),
+        )) assertTrue(e.javaClass.name, SealedValues.classify(e) === Opened.Unavailable)
+    }
+
+    @Test
+    fun `only a 12-byte IV is opened`() {
+        assertTrue(SealedValues.ivValid(ByteArray(12)))
+        assertFalse(SealedValues.ivValid(ByteArray(0)))
+        assertFalse(SealedValues.ivValid(ByteArray(11)))
+        assertFalse(SealedValues.ivValid(ByteArray(16)))
+    }
 }

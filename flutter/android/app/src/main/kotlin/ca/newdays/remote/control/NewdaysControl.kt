@@ -32,8 +32,6 @@ import com.carriez.flutter_hbb.MainService
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import ca.newdays.remote.control.ControlContract as C
 
 object NewdaysControl {
@@ -88,15 +86,14 @@ object NewdaysControl {
 
     /**
      * One provider call (the caller is already checked): runs on the right thread and waits at most
-     * [ControlContract.CALL_TIMEOUT_MS]; longer = `busy` (the work still finishes; every method is idempotent).
+     * [ControlContract.CALL_TIMEOUT_MS]; longer = `busy` ([ControlCalls.run]: a call still queued is dropped, one already
+     * running finishes; every method is idempotent).
      */
     fun call(context: Context, method: String, arg: String?): Map<String, Any?> {
         val reply = try {
             val dispatcher = parts(context).dispatcher
             val executor = if (method == C.ENSURE_RUNNING) starter else worker
-            executor.submit<Reply> { dispatcher.dispatch(method, arg) }.get(C.CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (e: TimeoutException) {
-            Reply.error(C.ERR_BUSY)
+            ControlCalls.run(executor, C.CALL_TIMEOUT_MS) { dispatcher.dispatch(method, arg) }
         } catch (e: Exception) { // ExecutionException (a bug or a JNI failure), RejectedExecutionException, ...
             log("control: $method failed: ${(e.cause ?: e).javaClass.simpleName}")
             Reply.error(C.ERR_BUSY)
