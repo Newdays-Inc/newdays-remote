@@ -53,6 +53,10 @@ files we changed in git (see "Files we changed in git" below).
     capture, input, overlay, report, password rotation). Semantic checks that a green build cannot give: our hook in
     `validate_password` (`src/server/connection.rs`, the rotation grace) still sits in the right place when upstream
     changed that file, and `MainService.kt` still starts the capture and input paths in the order our hooks assume.
+    When upstream touches the `InputService` / `enable-keyboard` sync (`FFI.setInputServiceOpen`, `notifyInputState`,
+    `main_set_option` for `enable-keyboard`, `switch_permission_all`), re-check what the two pos-skip lines
+    (`pos-keep-keyboard` in `MainService.kt`, `pos-keep-keyboard-input` in `InputService.kt`) still skip: a matching
+    anchor is not enough if the call moved, gained a second caller or changed what it does.
 11. **Update the records.** `newdays/MODIFICATIONS.md` (a dated row: "merged upstream <tag>", plus any new
     hook or replaced line), `newdays/DEVIATIONS.md` if the procedure changed. Merge the PR.
 12. **Release.** Tag `v<tag>-nd.0` on `main` (`v` + versionName; the release job refuses any other tag name). The release
