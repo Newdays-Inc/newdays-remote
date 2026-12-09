@@ -302,7 +302,7 @@ Version: `versionCode = major*1_000_000 + minor*10_000 + patch*100 + VERSION_REV
 
 ## Releasing (wave 5.6)
 
-A release is a tag `v<versionName>` (for example `v1.5.3-nd.0`: `v` + `<UPSTREAM_TAG>-nd.<VERSION_REV>` from
+A release is a tag `v<versionName>` (for example `v1.5.4-nd.0`: `v` + `<UPSTREAM_TAG>-nd.<VERSION_REV>` from
 `newdays/config/upstream.env`; any other tag name is refused). Pushing the tag runs `newdays-android.yml` in **release
 mode**: the dev build is not run, no dev key is touched, and the real key is never on GitHub.
 
