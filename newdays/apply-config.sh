@@ -401,6 +401,11 @@ block(GRADLE, '    namespace "com.carriez.flutter_hbb"', [
     '    defaultConfig { buildConfigField "String", "OWN_CERT_SHA256", \'"%s"\' }' % OWN_CERT,
     '    // NEWDAYS: flavors end',
 ], "flavors")
+# Wave 5.6: without key.properties the release build is UNSIGNED (the tagged release job; the real key never reaches
+# GitHub, spec s5, and tools/sign-remote.ps1 signs offline). Upstream's `signingConfig signingConfigs.release` has a null
+# storeFile in that case, which AGP rejects (validateSigningRelease). With key.properties (the dev build) nothing changes.
+replace_line(GRADLE, "            signingConfig signingConfigs.release",
+             "            signingConfig keystoreProperties['storeFile'] ? signingConfigs.release : null // NEWDAYS: unsigned-release (no key.properties = unsigned APK, signed offline)")
 hook(GRADLE, '    implementation "rustls:rustls-platform-verifier:0.1.1"',
      "    testImplementation 'junit:junit:4.13.2'; testImplementation 'org.json:json:20240303' // NEWDAYS: junit (JVM tests of ca.newdays.remote; real org.json, android.jar only has stubs)")
 

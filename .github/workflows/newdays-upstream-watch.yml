@@ -1,0 +1,111 @@
+# NEWDAYS: weekly check for a newer upstream RustDesk release (spec PHASE5 s3.4 step 1, owner Q7: security releases
+# within a week, others within a month). It only OPENS or UPDATES one issue; it never merges, branches or pushes.
+# The merge itself is a human procedure: newdays/UPSTREAM-MERGE.md.
+#
+# Schedules fire only from the repository's DEFAULT branch (main), so this does nothing until it is merged there.
+# GitHub disables scheduled workflows after 60 days without repository activity: if the Monday issue stops coming,
+# check Actions > newdays-upstream-watch and re-enable it. `workflow_dispatch` runs it on demand. No secrets: the workflow token (issues: write) and the public GitHub API.
+#
+# Action pins: full commit SHA + version comment (actions/checkout declares runs.using: node24, checked 2026-12-08).
+name: newdays-upstream-watch
+
+on:
+  schedule:
+    # Mondays 06:17 UTC (off the top of the hour, when scheduled runs are delayed most).
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+# No default token permissions; the job grants what it needs.
+permissions: {}
+
+concurrency:
+  group: newdays-upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: compare the pinned upstream tag with the latest release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout (newdays/config only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: newdays/config
+          persist-credentials: false
+
+      # Values from the API go through env and are validated against a strict pattern before use.
+      - name: Compare and open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          . <(grep -E '^UPSTREAM_TAG=' newdays/config/upstream.env)
+          pinned="$UPSTREAM_TAG"
+          re='^[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ "$pinned" =~ $re ]] || { echo "::error::UPSTREAM_TAG '$pinned' is not x.y.z"; exit 1; }
+
+          # "latest" is the newest non-draft, non-prerelease release (upstream's rolling 'nightly' is a prerelease).
+          rel="$(gh api repos/rustdesk/rustdesk/releases/latest)"
+          latest="$(jq -r '.tag_name' <<<"$rel")"
+          url="$(jq -r '.html_url' <<<"$rel")"
+          if ! [[ "$latest" =~ $re ]]; then
+            echo "::warning::latest upstream release tag '$latest' is not x.y.z; nothing to compare"; exit 0
+          fi
+          # Does the release text mention a security fix? (a hint for the issue only; the text is never printed or executed)
+          sec=no
+          if jq -r '.body // ""' <<<"$rel" | grep -qiE 'security|CVE-[0-9]|vulnerab'; then sec=yes; fi
+          echo "pinned=$pinned latest=$latest security-mention=$sec"
+
+          gh label create upstream-update --repo "$REPO" --color 5319e7 \
+            --description "A newer upstream RustDesk release exists (newdays/UPSTREAM-MERGE.md)" --force >/dev/null
+          open="$(gh issue list --repo "$REPO" --label upstream-update --state open --json number,title --limit 20)"
+
+          newer=no
+          if [ "$latest" != "$pinned" ] && [ "$(printf '%s\n%s\n' "$pinned" "$latest" | sort -V | tail -n 1)" = "$latest" ]; then newer=yes; fi
+
+          if [ "$newer" = no ]; then
+            echo "pinned tag $pinned is current (or newer than the latest release)"
+            # Close stale issues once the merge landed.
+            for n in $(jq -r '.[].number' <<<"$open"); do
+              gh issue close "$n" --repo "$REPO" --comment "The pinned upstream tag is now $pinned; the latest upstream release is $latest. Closing."
+            done
+            exit 0
+          fi
+
+          # A CLOSED issue for this same tag means the owner skipped it on purpose: do not open it again. (A newer tag
+          # has a different title and opens a new issue.)
+          skipped="$(gh issue list --repo "$REPO" --label upstream-update --state closed --json title --limit 100             | jq -r --arg t "Upstream RustDesk $latest is available" '[.[] | select(.title | startswith($t))] | length')"
+          if [ "$skipped" != 0 ]; then
+            echo "a closed upstream-update issue already names $latest (skipped by the owner); not reopening"
+            exit 0
+          fi
+
+          title="Upstream RustDesk $latest is available (pinned: $pinned)"
+          if [ "$sec" = yes ]; then due="The release notes mention a security fix: merge within **one week** of the release (owner decision Q7)."
+          else due="No security mention found in the release notes (read them to be sure): merge within **one month**, or skip a release (owner decision Q7)."; fi
+          {
+            echo "A newer upstream release exists."
+            echo
+            echo "- Pinned in this repository: \`$pinned\` (\`newdays/config/upstream.env\`)"
+            echo "- Latest upstream release: [\`$latest\`]($url)"
+            echo "- Changes: https://github.com/rustdesk/rustdesk/compare/$pinned...$latest"
+            echo
+            echo "$due"
+            echo
+            echo "Procedure: \`newdays/UPSTREAM-MERGE.md\` (merge, not rebase; resolve conflicts only in \`NEWDAYS:\` hooks; dry run of \`apply-config.sh\`; CI green; device regression rows; bump \`UPSTREAM_TAG\`; update \`MODIFICATIONS.md\`)."
+            echo
+            echo "_Opened by \`newdays-upstream-watch.yml\` (weekly). Nothing is merged automatically._"
+          } > body.md
+
+          existing="$(jq -r '.[0].number // empty' <<<"$open")"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --repo "$REPO" --title "$title" --body-file body.md
+            echo "updated issue #$existing"
+          else
+            gh issue create --repo "$REPO" --title "$title" --body-file body.md --label upstream-update
+          fi
