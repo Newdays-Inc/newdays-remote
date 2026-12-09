@@ -428,6 +428,16 @@ hook(MS, '        super.onStartCommand(intent, flags, startId)',
      '        if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand(this) // NEWDAYS: pos-headless-start (never the MediaProjection consent, P2)')
 replace_line(MS, '        FFI.startServer(configPath, homePath, "")',
              '        if (!BuildConfig.NEWDAYS_POS || ca.newdays.remote.PosService.serverAllowed) FFI.startServer(configPath, homePath, "") // NEWDAYS: pos-fail-closed (no server unless the forced options hold)')
+# Upstream 1.5.4 (#17064) syncs enable-keyboard with the accessibility InputService: FFI.setInputServiceOpen ->
+# main_set_option -> switch_permission_all("keyboard", open) on every LIVE connection. pos has no InputService (isOpen is
+# always false) and locks enable-keyboard=Y in OVERWRITE_SETTINGS, so in pos the call could only switch the keyboard
+# permission off on live sessions (and with it all Android input, connection.rs). Skipped in pos, not passed `true`:
+# the lock already gives every new session the permission, and skipping sends nothing to live sessions. dev unchanged.
+IS = KT + "InputService.kt"
+replace_line(MS, '        FFI.setInputServiceOpen(InputService.isOpen)',
+             '        if (!BuildConfig.NEWDAYS_POS) FFI.setInputServiceOpen(InputService.isOpen) // NEWDAYS: pos-keep-keyboard (no keyboard sync from InputService in pos; enable-keyboard is locked Y)')
+replace_line(IS, '        FFI.setInputServiceOpen(isOpen)',
+             '        if (!BuildConfig.NEWDAYS_POS) FFI.setInputServiceOpen(isOpen) // NEWDAYS: pos-keep-keyboard-input (no keyboard sync from InputService in pos; enable-keyboard is locked Y)')
 hook(MS, '    override fun onDestroy() {',
      '        if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceDestroy() // NEWDAYS: pos-destroy (remove the chat window)')
 hook(MS, '    private fun requestMediaProjection(recovery: Boolean = false) {',
