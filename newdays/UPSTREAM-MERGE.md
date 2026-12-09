@@ -24,13 +24,21 @@ files we changed in git (see "Files we changed in git" below).
 5. **Move upstream's new workflows.** Any file upstream adds under `.github/workflows/` must be moved to
    `.github/workflows-upstream/` before pushing: `git mv .github/workflows/<new>.yml .github/workflows-upstream/`.
    Otherwise it runs in this repository (this happened in the rehearsal: `pr-evidence-check.yml`). Leave our two
-   workflows (`newdays-android.yml`, `newdays-upstream-watch.yml`) alone.
+   workflows (`newdays-android.yml`, `newdays-upstream-watch.yml`) alone. Check upstream's other new or changed
+   files under `.github/` too (`git diff --name-status <old tag> <tag> -- .github`): a PR template, issue template,
+   `dependabot.yml` or `FUNDING.yml` acts on this repository even though it is not a workflow. Keep ours where the
+   table below says so (1.5.4 added `pull_request_template.md`, now replaced by ours).
 6. **Submodule.** `git submodule update --init libs/hbb_common` (upstream bumps it; the merge records the new commit).
 7. **Bump the pin.** In `newdays/config/upstream.env` set `UPSTREAM_TAG=<tag>` and `VERSION_REV=0`. Compare the
    toolchain values (`NDK_VERSION`, `RUST_VERSION`, `CARGO_NDK_VERSION`, `ANDROID_FLUTTER_VERSION`,
    `BRIDGE_FLUTTER_VERSION`, `CARGO_EXPAND_VERSION`, `FLUTTER_RUST_BRIDGE_VERSION`, `VCPKG_COMMIT_ID`) with the env blocks
    of the new tag's `.github/workflows-upstream/flutter-build.yml` and `bridge.yml` and update them together with the tag.
    `flutter/pubspec.yaml` must say `version: <tag>+...`; `apply-config.sh` refuses a mismatch.
+   * Diff the install steps too, not only the env values: `git diff <old tag> <tag> -- .github/workflows/bridge.yml
+     .github/workflows/flutter-build.yml` (upstream's paths at the tags), and compare what changed in the bridge job
+     ("Install flutter rust bridge deps": pubspec edits, lock patches, `pub get` flags) and in the Android build job
+     with our `newdays-android.yml` (`bridge` job, `unit` and `android-arm64` jobs). Mirror what applies to our
+     Android build (1.5.4: the bridge lockfile patch and `flutter pub get --enforce-lockfile`).
 8. **Dry run of the patches.** From the repository root, with the three server values exported in the shell (placeholders
    are fine; never write them to a tracked file):
    `NEWDAYS_RENDEZVOUS_HOST=rd.example.com NEWDAYS_RELAY_HOST=relay.example.com NEWDAYS_RS_PUB_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= newdays/apply-config.sh`.
@@ -45,6 +53,10 @@ files we changed in git (see "Files we changed in git" below).
     capture, input, overlay, report, password rotation). Semantic checks that a green build cannot give: our hook in
     `validate_password` (`src/server/connection.rs`, the rotation grace) still sits in the right place when upstream
     changed that file, and `MainService.kt` still starts the capture and input paths in the order our hooks assume.
+    When upstream touches the `InputService` / `enable-keyboard` sync (`FFI.setInputServiceOpen`, `notifyInputState`,
+    `main_set_option` for `enable-keyboard`, `switch_permission_all`), re-check what the two pos-skip lines
+    (`pos-keep-keyboard` in `MainService.kt`, `pos-keep-keyboard-input` in `InputService.kt`) still skip: a matching
+    anchor is not enough if the call moved, gained a second caller or changed what it does.
 11. **Update the records.** `newdays/MODIFICATIONS.md` (a dated row: "merged upstream <tag>", plus any new
     hook or replaced line), `newdays/DEVIATIONS.md` if the procedure changed. Merge the PR.
 12. **Release.** Tag `v<tag>-nd.0` on `main` (`v` + versionName; the release job refuses any other tag name). The release
@@ -57,6 +69,7 @@ files we changed in git (see "Files we changed in git" below).
 |---|---|---|
 | `.github/workflows/*` | Upstream workflows moved to `.github/workflows-upstream/`; ours added | git follows the rename; new upstream workflows must be moved (step 5) |
 | `README.md` | Notice block at the top | Keep our block, take upstream's text below it |
+| `.github/pull_request_template.md` | Upstream's (added in 1.5.4) replaced by the Newdays template | Keep ours |
 | `newdays/**`, `flutter/lib/newdays/**`, `flutter/android/app/src/{pos,dev}/**`, `flutter/android/app/src/main/kotlin/ca/newdays/**`, `src/newdays.rs`, `flutter/test/newdays*/**`, `flutter/assets/newdays_logo.svg`, `flutter/assets/LEGAL.txt`, `.github/dependabot.yml` | New files | Cannot conflict |
 | `libs/hbb_common` | Submodule pointer, upstream's commit | Take upstream's (step 6) |
 
@@ -84,5 +97,5 @@ Done in a scratch branch and worktree, never pushed (both deleted afterwards). T
 * Correction from the real merge (2026-12-09, PR into `main` from `merge/1.5.4`): the count above should read
   **11 replaced lines** (10 before wave 5.6 plus the unsigned-release signing line). `main` before the merge (1.5.3)
   and the merge (1.5.4) both report 33 hooks, 11 replaced lines, 2 blocks; the merge itself changed no count.
-  Upstream 1.5.4 also adds `.github/pull_request_template.md` (RustDesk's PR template); it is not a workflow and was left
-  as upstream has it.
+  Upstream 1.5.4 also adds `.github/pull_request_template.md` (RustDesk's PR template); it is not a workflow. It was
+  kept in the merge and replaced by the Newdays template afterwards (step 5 now covers such files).

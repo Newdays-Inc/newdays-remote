@@ -216,6 +216,13 @@ jobs:
             'if (BuildConfig.NEWDAYS_POS) return ca.newdays.remote.PosService.onStartCommand(this) // NEWDAYS' "P2/headless start: pos onStartCommand hook missing"
           need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS || ca.newdays.remote.PosService.serverAllowed) FFI.startServer(configPath, homePath, "") // NEWDAYS' "pos fail-closed: FFI.startServer not guarded by the option read-back"
           [ "$(grep -c 'FFI.startServer(' "$kt/MainService.kt" || true)" = 1 ] || err "MainService.kt: FFI.startServer called more than once (fail-closed guard bypassed?)"
+          # Upstream's keyboard sync (FFI.setInputServiceOpen, 1.5.4) never runs in pos: it would switch the keyboard
+          # permission off on live sessions. One call per file, and that call is the guarded line.
+          need "$kt/MainService.kt" 'if (!BuildConfig.NEWDAYS_POS) FFI.setInputServiceOpen(InputService.isOpen) // NEWDAYS: pos-keep-keyboard' "pos: MainService keyboard sync not skipped"
+          need "$kt/InputService.kt" 'if (!BuildConfig.NEWDAYS_POS) FFI.setInputServiceOpen(isOpen) // NEWDAYS: pos-keep-keyboard-input' "pos: InputService keyboard sync not skipped"
+          for f in MainService.kt InputService.kt; do
+            [ "$(grep -c 'FFI.setInputServiceOpen(' "$kt/$f" || true)" = 1 ] || err "$f: FFI.setInputServiceOpen called more than once (pos guard bypassed?)"
+          done
           after "$kt/MainService.kt" '    override fun onDestroy() {' \
             'if (BuildConfig.NEWDAYS_POS) ca.newdays.remote.PosService.onServiceDestroy() // NEWDAYS' "pos onDestroy (chat window removal) hook missing"
           after "$kt/MainService.kt" '    private fun requestMediaProjection(recovery: Boolean = false) {' \
@@ -469,9 +476,10 @@ jobs:
           key: gradle-unit-${{ runner.os }}-${{ hashFiles('flutter/android/**/*.gradle', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-unit-${{ runner.os }}-
 
-      - name: flutter pub get
+      # As upstream's build-rustdesk-android job (1.5.4): packages held to flutter/pubspec.lock.
+      - name: flutter pub get (lockfile enforced)
         working-directory: flutter
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       # Wave 5.3: the rotation grace logic (newdays/auth, std only; src/newdays.rs includes the same file in the Android
       # library). Required since 5.3.
@@ -577,11 +585,13 @@ jobs:
           cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
           cargo install flutter_rust_bridge_codegen --version "$FLUTTER_RUST_BRIDGE_VERSION" --features "uuid" --locked
 
-      # Same steps as upstream bridge.yml for the default (Flutter 3.22.3) bridge.
+      # Same steps as upstream bridge.yml for the default (Flutter 3.22.3) bridge (1.5.4): the extended_text downgrade,
+      # then upstream's lock diff for exactly that resolution, and the lockfile enforced.
       - name: flutter pub get (bridge resolution)
         run: |
           sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
-          cd flutter && flutter pub get
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          cd flutter && flutter pub get --enforce-lockfile
 
       - name: Run flutter_rust_bridge
         run: |
@@ -877,7 +887,7 @@ jobs:
       - name: Generate launcher icons (placeholder)
         working-directory: flutter
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           dart run flutter_launcher_icons -f flutter_launcher_icons-newdays.yaml
 
       # The keystore only ever lives in $RUNNER_TEMP and flutter/android/key.properties; both are deleted in the

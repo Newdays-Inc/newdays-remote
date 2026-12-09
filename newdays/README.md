@@ -171,6 +171,12 @@ picks the path per session:
   `super.onDestroy()`, a line in the `stop_capture` branch of `rustSetByName` (all sessions ended), a
   `newdays_remove_connection` branch in its `when` (one session ended), and the three `InputService.ctx?.on...`
   calls of `rustPointerInput`/`rustKeyEventInput`, which now run only when `NewdaysInput` did not inject.
+* Upstream 1.5.4 syncs `enable-keyboard` with the accessibility `InputService` (`FFI.setInputServiceOpen` in
+  `MainService.kt` after `FFI.startServer` and in `InputService.kt` `notifyInputState`), which switches the keyboard
+  permission of every live session and, since 1.5.4, all Android input with it. pos skips both calls (replaced lines
+  `pos-keep-keyboard`, `pos-keep-keyboard-input`, asserted by the unit job): it has no `InputService` and
+  `enable-keyboard` is locked to `Y`. dev keeps upstream's behaviour (injected input there needs `enable-keyboard=Y`,
+  i.e. the accessibility service on).
 
 ## Report an issue (wave 5.9)
 
