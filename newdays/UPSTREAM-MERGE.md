@@ -81,3 +81,8 @@ Done in a scratch branch and worktree, never pushed (both deleted afterwards). T
   every anchor still matched.
 * Not done in the rehearsal (needs CI and the device): the Gradle/Flutter build, the JUnit and device regression rows.
   A real merge of `1.5.4` still needs steps 9 and 10.
+* Correction from the real merge (2026-12-09, PR into `main` from `merge/1.5.4`): the count above should read
+  **11 replaced lines** (10 before wave 5.6 plus the unsigned-release signing line). `main` before the merge (1.5.3)
+  and the merge (1.5.4) both report 33 hooks, 11 replaced lines, 2 blocks; the merge itself changed no count.
+  Upstream 1.5.4 also adds `.github/pull_request_template.md` (RustDesk's PR template); it is not a workflow and was left
+  as upstream has it.

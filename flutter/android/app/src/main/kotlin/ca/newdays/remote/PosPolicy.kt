@@ -15,7 +15,7 @@ object PosPolicy {
 
     /**
      * Options locked at runtime in the pos build (Rust `OVERWRITE_SETTINGS`, read before any stored value; stored
-     * values cannot replace them). Keys and values verified in the pinned 1.5.3 source:
+     * values cannot replace them). Keys and values verified in the pinned source (1.5.3; unchanged in 1.5.4):
      * libs/hbb_common/src/password_security.rs (approve-mode, verification-method) and libs/base/src/config/keys.rs.
      */
     val FORCED_OPTIONS: List<Pair<String, String>> = listOf(

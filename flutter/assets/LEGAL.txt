@@ -1,6 +1,6 @@
 Newdays Support (Android)
 
-This program is based on RustDesk (https://github.com/rustdesk/rustdesk), release 1.5.3, and is modified by
+This program is based on RustDesk (https://github.com/rustdesk/rustdesk), release 1.5.4, and is modified by
 Newdays. It is licensed under the GNU Affero General Public License, version 3 (AGPL-3.0), WITHOUT ANY WARRANTY;
 see the licence text in the source repository (file LICENCE).
 
